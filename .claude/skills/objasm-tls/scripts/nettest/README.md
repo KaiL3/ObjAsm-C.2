@@ -1,8 +1,8 @@
 # NetCom / TLS / SRPS runtime tests
 
 PowerShell scripts that drive the NetCom sample programs from outside (no GUI interaction needed).
-They were written during the NetCom control-flow review (2026-11-26, findings O15, O17 and O23-O36
-in `../../references/known-issues.md`).
+They were written during the NetCom control-flow review (2026-11-26/29, findings O1, O3, O14, O15,
+O17, O19 and O23-O36 in `../../references/known-issues.md`).
 
 Run every script in a fresh process, e.g. `powershell -NoProfile -ExecutionPolicy Bypass -File srpstest.ps1`,
 so `Add-Type` never meets an older compiled `SrpsProbe.cs` in the same session.
@@ -14,7 +14,9 @@ so `Add-Type` never meets an older compiled `SrpsProbe.cs` in the same session.
   DebugCenter, which then takes a whole CPU and slows the program down so much that results look like
   a regression. Restore the line afterwards and close a DebugCenter that a test started.
 - TLS tests need the server certificate of the TLS Test server (subject "ObjAsm TLS Test"), see
-  `Projects/X/NetCom/TLS Test/TLS Test Server/README.md`.
+  `Projects/X/NetCom/TLS Test/TLS Test Server/README.md`. `mutualauthtest.ps1` also needs the test
+  client certificate ("ObjAsm Test Client" with private key in CurrentUser\My) and the test CA in a
+  trusted root store.
 - Ports: Core Test server 25773, TLS Test server 25774, SRPS 25772 (forwarding to 127.0.0.1:25774).
 - **Keep the load moderate.** An 8 x 100 MB run through SRPS (before the send backpressure fix, with
   more than 100,000 pending sends) ended in a bluescreen 0x133 DPC_WATCHDOG_VIOLATION in `afd.sys`.
@@ -28,6 +30,8 @@ so `Add-Type` never meets an older compiled `SrpsProbe.cs` in the same session.
 | `shutdowntest.ps1 -Exe path -Mode plain\|tls -Port n` | starts the server itself | 20 open connections plus a client connecting in a loop, then WM_CLOSE: the server must exit within seconds with exit code 0 |
 | `garbagetest.ps1 -Port 25774` | running TLS Test server | TLS handshake + echo, then a garbage TLS record on the raw stream: the server must reset the connection at once (decrypt error path) |
 | `truncationtest.ps1 [-KeepLog]` | starts the TLS Test server, **built with `DEBUG(LOG)`** | FIN without close_notify (O15): close_notify + FIN, FIN after data, FIN inside a record, FIN before / inside the ClientHello; checks OnDisconnected `dResult` / OnHandshakeFailed in `NETCOMTLSSERVER.dbg` (written when the server exits) |
+| `halfclosetest.ps1 [-Messages n] [-KeepLog]` | starts the TLS Test server, **built with `DEBUG(LOG)`** (writes a temporary INI: Echo=0, InactivityTimeout=3) | TLS shutdown path (O1, O19): server close_notify (Actions > Disconnect all) while the client keeps sending, close_notify answered, FIN only, inactivity timeout; checks result, direction and message count of OnDisconnected |
+| `mutualauthtest.ps1 [-KeepLog]` | starts the TLS Test server, **built with `DEBUG(LOG)`**, once per configuration (temporary INI: MutualAuth, ClientThumbprint) | mutual authentication with the example validator `TestClientValidator` (O14): any valid client certificate (thumbprint handed to the protocol), no client certificate, allowed thumbprint, other / invalid thumbprint (E_ACCESSDENIED), no mutual auth (validator not called); checks OnHandshakeComplete / OnHandshakeFailed and the reported thumbprint |
 | `tlsbench.ps1` | starts the TLS Test server | `nettest.ps1 -Mode tls` with wall time and server CPU (user/kernel) |
 | `srpstest.ps1` | starts TLS Test server + SRPS, configures and starts SRPS through its dialog | bidirectional TLS clients through the proxy, see below |
 | `stressclienttest.ps1` | starts Stress Test server + client, drives the client's send dialog | connection lifetime vs. application threads (O17): server killed while the client streams, Disconnect on the destroyed connection, regular cycle, exit (answers the exit prompt); prints windows and wait chains if the exit hangs |
@@ -62,4 +66,6 @@ analysis). It can be reused for other targets.
 | Core / TLS server shutdown with 20 connections + connect loop | exit code 0 after 0.6 s |
 | TLS garbage record | connection reset after 0.02-0.04 s |
 | TLS truncation (6 cases) | all pass: clean close 0, every FIN without close_notify TLS_TRUNCATED, in the handshake also OnHandshakeFailed |
+| TLS half-close (4 cases, 2026-11-29) | all pass: 400 of 400 messages (before the fix 200), FIN only TLS_TRUNCATED, inactivity close_notify reaches the client (before: RST) |
+| TLS mutual auth with own validator (6 cases, 2026-11-29) | all pass: identity handed over via `pConnection.pData`, no client certificate 8009030Eh (SEC_E_NO_CREDENTIALS), other / invalid thumbprint 80070005h, validator not called without mutual auth |
 | SRPS inactivity timeout 3 s / 5 s | idle connection closed after 3.23 s / 5.14 s |

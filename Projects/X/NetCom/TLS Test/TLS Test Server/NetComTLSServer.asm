@@ -1,13 +1,16 @@
 ; ==================================================================================================
 ; Title:      NetComTLSServer.asm
 ; Author:     Kai Liebenau
-; Version:    1.1.0
+; Version:    1.1.1
 ; Purpose:    NetCom TLS Server Application.
 ; Notes:      Version 1.0.0, June 2026
 ;               - Initial release with TLS/SChannel support.
 ;             Version 1.1.0, November 2026
 ;               - Settings dialog + INI file (TLS, certificate, limits, timeouts), echo,
 ;                 test actions (pause/resume receive, disconnect, abort), statistics.
+;             Version 1.1.1, November 2026
+;               - Example of an own certificate validator for mutual authentication
+;                 (TestClientValidator, INI key ClientThumbprint).
 ; ==================================================================================================
 
 

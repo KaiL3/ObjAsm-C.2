@@ -71,7 +71,8 @@ Applikationsdaten werden damit nie im Klartext gesendet. Der `pEncryptBuffer` wi
 `Encrypt` wiederverwendet; die Ausgabe muss vor dem nächsten Aufruf kopiert sein.
 
 `QueueSendRaw` hält die CritSect über alle Teilstücke und sendet nichts mehr nach `Close`
-(`NCC_CLOSED`) oder bei `NCC_SND_PAUSED`. Die Sende-Backpressure (`NCC_SND_QUEUE_HIGH`,
+(`NCC_CLOSED`). `NCC_SND_PAUSED` prüft nur `QueueSend` für Anwendungsdaten; SSPI-Tokens
+(Handshake, close_notify) werden nie wegen einer Sendepause verworfen. Die Sende-Backpressure (`NCC_SND_QUEUE_HIGH`,
 `OnSendQueueLow`) gilt für TLS-Connections genauso, siehe `NetCom-Architecture.adoc`.
 
 == Buffer-Übersicht
@@ -296,17 +297,19 @@ Disconnect(SD_SEND oder SD_BOTH), nur im Zustand TLS_STATE_DATA
   → TLS_Context.Shutdown  (ApplyControlToken(SCHANNEL_SHUTDOWN) + ISC/ASC,
                            close_notify-Token via SendToken → QueueSendRaw)
   → State = TLS_STATE_SHUTDOWN
-  → NCC_TLS_SHUTDOWN_PENDING gesetzt
-  → ExitMethod (kein TCP-shutdown noch)
-      ... Peer antwortet mit close_notify ...
+  → Erfolg: NCC_TLS_SHUTDOWN_PENDING gesetzt, ExitMethod (kein TCP-shutdown noch)
+  → Fehler (TLS_SHUTDOWN_FAILED, State = ERROR): sofort shutdown(hSocket, direction),
+    DISCONNECTED mit dDisconnectError = TLS_SHUTDOWN_FAILED
+      ... Peer sendet evtl. noch Daten, dann sein close_notify ...
   → WSARecv Completion → OnReceived → OnReceivedTLS
   → Drain-Loop: Peer-Daten in Reassembly-Buffer
-  → GetState == TLS_STATE_SHUTDOWN
-  → Reassembly-Buffer leeren (dReassemblyUsed = 0)
-  → NCC_TLS_SHUTDOWN_PENDING erkannt:
-      → shutdown(hSocket, SD_SEND) – TCP FIN senden
-      → NCC_SHUTDOWN_SND_LOCAL setzen
-      → COMPLETION_KEY_DISCONNECTED posten
+  → GetState == TLS_STATE_SHUTDOWN und NCC_TLS_SHUTDOWN_PENDING → Decrypt-Loop
+      → Application Data: DeliverPlaintext wie im DATA-Zustand (Half-Close)
+      → SEC_I_CONTEXT_EXPIRED (close_notify des Peers): bCloseNotifyReceived = TRUE
+          → NCC_TLS_SHUTDOWN_PENDING löschen, Rest des Buffers verwerfen
+          → shutdown(hSocket, SD_SEND) – TCP FIN senden
+          → NCC_SHUTDOWN_SND_LOCAL setzen
+          → COMPLETION_KEY_DISCONNECTED posten (SD_SEND, NO_ERROR)
 ----
 
 === Responder-Pfad (Peer sendet close_notify an uns)
@@ -326,15 +329,22 @@ WSARecv Completion → OnReceived → OnReceivedTLS
 
 === Wichtig
 
-* Im `TLS_STATE_SHUTDOWN` werden empfangene Daten im Reassembly-Buffer verworfen, und das
-  erste Eintreffen von Daten gilt als close_notify-Antwort des Peers.
-  ACHTUNG – bekannte Einschränkung: RFC 8446 §6.1 verbietet nur dem *Absender* eines
-  close_notify, danach weitere Daten zu senden. Der Peer darf nach *unserem* close_notify
-  noch Daten schicken (z.B. die Antwort nach einem Halb-Schließen per `Disconnect(SD_SEND)`).
-  Diese Daten gehen derzeit verloren. Für ein echtes Halb-Schließen müsste im Shutdown-Zustand
-  weiter entschlüsselt werden, bis `SEC_I_CONTEXT_EXPIRED` eintrifft.
+* Half-Close (seit 2026-11-29): RFC 8446 §6.1 verbietet nur dem *Absender* eines close_notify,
+  danach weitere Daten zu senden. Nach *unserem* close_notify wird deshalb weiter entschlüsselt,
+  und die Daten des Peers (z.B. die Antwort nach `Disconnect(SD_SEND)`) werden zugestellt, bis
+  sein close_notify eintrifft (`TLS_Context.bCloseNotifyReceived`). Nach dem close_notify des
+  Peers werden alle weiteren Daten verworfen. `QueueSend` liefert nach unserem close_notify 0.
+  Gemessen (Windows 10, TLS 1.2): SChannel entschlüsselt nach
+  `ApplyControlToken(SCHANNEL_SHUTDOWN)` weiter.
+* Ein `SEC_I_RENEGOTIATE` nach unserem close_notify (TLS 1.3 Post-Handshake-Nachricht) startet
+  keinen Handshake mehr; der Zustand bleibt SHUTDOWN (unter Windows 10 nicht testbar).
 * Antwortet der Peer gar nicht, schließt der `NetComSupervisor` die Verbindung nach
-  `dTLSShutdownTimeout` (5 s) abortiv. Ohne Supervisor gibt es diesen Timeout nicht.
+  `dTLSShutdownTimeout` (5 s ohne Aktivität) abortiv. Ohne Supervisor gibt es diesen Timeout
+  nicht.
+* Nie `Close(TRUE)` direkt nach `Disconnect` aufrufen: Der RST verwirft das gerade gequeuete
+  close_notify. Der Inaktivitäts-Timeout des Supervisors markiert eine solche Verbindung nur mit
+  `QueueDestroy`; sie wird nach der Antwort des Peers oder nach dem TLS-Shutdown-Timeout
+  abgebaut.
 * Der Shutdown-State wird in `OnReceivedTLS` **vor** dem Handshake-State geprüft,
   damit keine versehentliche Weiterleitung an `ProcessHandshakeData` stattfindet
 * `NCC_TLS_SHUTDOWN_PENDING` unterscheidet den Initiator-Pfad vom Responder-Pfad
@@ -390,8 +400,8 @@ Der FIN-Pfad in `OnReceived` (dBytesConsumed == 0) unterscheidet drei Fälle:
 
 | `NCC_TLS_SHUTDOWN_PENDING`
 | Initiator-Pfad: Wir haben close_notify gesendet, Peer antwortet mit FIN statt
-  close_notify. Shutdown abschließen + Disconnect posten (`NO_ERROR`: wir haben den Abbau
-  begonnen, Daten im SHUTDOWN-Zustand werden ohnehin verworfen).
+  close_notify. Eigenen FIN senden, DISCONNECTED (SD_SEND) mit `TLS_TRUNCATED`: Die Daten,
+  die der Peer nach unserem close_notify gesendet hat, können unvollständig sein.
 
 | `pTLSContext != NULL` (kein PENDING)
 | TLS Responder/Truncated-Close: Prüft ob `NCC_SHUTDOWN_SND_LOCAL` schon gesetzt ist
@@ -482,16 +492,32 @@ Session nutzbar wird. Jeder Fehler führt zu `TLS_CERTIFICATE_INVALID`, der Grun
 | Client
 | Ein Server-Zertifikat und ein Validator sind Pflicht (SChannel prüft wegen
   `ISC_REQ_MANUAL_CRED_VALIDATION` selbst nichts). Mit `bVerifyServerName` ist ein Target-Name
-  Pflicht; geprüft wird mit `Validate(pCert, pTargetName)`, sonst `Validate(pCert, NULL)`.
+  Pflicht; geprüft wird mit `ValidateEx(pCert, pTargetName, pTLSContext, pConnection)`, sonst
+  `ValidateEx(pCert, NULL, pTLSContext, pConnection)`.
 
 | Server
 | Nur mit `bMutualAuth` (`SetMutualAuth, TRUE`): `ASC_REQ_MUTUAL_AUTH` (= 2) wird angefordert,
   ein Client-Zertifikat und ein Validator sind Pflicht, geprüft wird mit
-  `ValidateClient(pCert)`. Ohne `bMutualAuth` findet keine Prüfung statt.
+  `ValidateClientEx(pCert, pTLSContext, pConnection)`. Ohne `bMutualAuth` findet keine Prüfung
+  statt. Die Server-Credentials setzen `SCH_CRED_NO_SYSTEM_MAPPER`: SChannel ordnet
+  Client-Zertifikate keinem Windows-Konto zu.
 |===
 
-`TLS_CertValidator.ValidateClient` ruft in der Basisklasse `Validate(pCert, NULL)` auf, damit
-bestehende Validatoren weiter funktionieren.
+Die Basisimplementierungen in `TLS_CertValidator` reichen weiter: `ValidateEx` an
+`Validate(pCert, pszServerName)`, `ValidateClientEx` an `ValidateClient(pCert)` und dieses an
+`Validate(pCert, NULL)`. Bestehende Validatoren funktionieren damit unverändert; ein eigener
+Validator überschreibt die Ex-Methoden, wenn er pro Verbindung entscheiden oder die Identität
+an das Protokoll geben will (`[pConnection].pData`). Regeln und Beispiel: API-Referenz,
+Abschnitt „Eigener Validator“.
+
+Der Aufruf läuft im Worker-Thread innerhalb der Critical Section der Verbindung. Ein Validator
+in einer gemeinsamen Config läuft daher für verschiedene Verbindungen gleichzeitig. Das
+`CERT_CONTEXT` gibt `ValidatePeer` direkt nach dem Aufruf frei.
+
+IMPORTANT: Der Default-Validator ist bewusst nur die Basisprüfung. Mit Mutual Auth nimmt er
+jedes vertrauenswürdige Client-Zertifikat mit EKU Client-Authentifizierung an. Aussteller oder
+einzelne Clients einschränken ist Aufgabe eines eigenen Validators (Beispiel:
+`TestClientValidator` im TLS Test Server).
 
 === TLS_DefaultCertValidator
 
@@ -516,8 +542,9 @@ Die `Validate`-Signatur: `Validate(pCertContext, pszServerName)`.
 * `pszServerName = ANSI-Hostname` → CN/SAN wird geprüft, bei Mismatch: `CERT_E_CN_NO_MATCH`
 * `pszServerName = NULL` → keine Hostname-Prüfung (nur Chain/Trust/Expiry)
 
-Der `TLS_SChannelContext` übergibt `pTargetName` an Validate wenn `bVerifyServerName = TRUE`,
-ansonsten NULL. Auf Server-Seite wird stattdessen `ValidateClient` verwendet (ohne Hostnamen).
+Der `TLS_SChannelContext` übergibt `pTargetName` an `ValidateEx` (und damit an `Validate`), wenn
+`bVerifyServerName = TRUE`, ansonsten NULL. Auf Server-Seite wird stattdessen
+`ValidateClientEx` / `ValidateClient` verwendet (ohne Hostnamen).
 
 NOTE: Ist das Ziel eine IP-Adresse (z.B. `127.0.0.1`), muss das Server-Zertifikat diese als
 IP-Eintrag im SAN enthalten, sonst schlägt die Hostnamen-Prüfung fehl.

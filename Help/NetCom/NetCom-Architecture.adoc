@@ -178,8 +178,8 @@ OnReceived(pIOJob)                                  [Worker, Connection gesperrt
   │ dRcvQueuedIOJobs--
   │
   ├─ 0 Bytes = FIN: NCC_SHUTDOWN_SND_REMOTE, IOJob freigeben
-  │    ├─ NCC_TLS_SHUTDOWN_PENDING (wir haben close_notify gesendet)
-  │    │     → Abbau fertig, DISCONNECTED(SD_SEND, NO_ERROR)
+  │    ├─ NCC_TLS_SHUTDOWN_PENDING (unser close_notify ist raus, das des Peers fehlt)
+  │    │     → eigener FIN, DISCONNECTED(SD_SEND, TLS_TRUNCATED)
   │    ├─ TLS und NCC_SHUTDOWN_SND_LOCAL → Abbau schon komplett, nichts tun
   │    ├─ TLS sonst = FIN ohne close_notify (Truncation)
   │    │     → shutdown(SD_SEND), DISCONNECTED(SD_RECEIVE, TLS_TRUNCATED)
@@ -191,6 +191,7 @@ OnReceived(pIOJob)                                  [Worker, Connection gesperrt
   │    ├─ QueueReceive (nächster WSARecv; nicht bei Pause / geschlossen / Destroy)
   │    ├─ OnReceivedTLS: completed IOJobs → Reassembly-Buffer → Handshake | Decrypt
   │    │     → DeliverPlaintext → PlaintextChain → IsDataComplete? → ProcessData
+  │    │     (Decrypt auch nach unserem close_notify, bis das close_notify des Peers kommt)
   │    └─ CheckRcvLimit
   │
   └─ ohne TLS:
@@ -212,10 +213,13 @@ der Chain, während seine Completion noch in der Queue steht.
 ----
 QueueSend(pData, dSize)                   [Worker-Callback oder Anwendungs-Thread mit Acquire]
   │ EnterCriticalSection(pCritSect)
-  ├─ TLS_STATE_DATA           → FlushPendingTLS, QueueSendTLS → Encrypt je Record
+  ├─ TLS_STATE_DATA           → FlushPendingTLS, QueueSendTLS (nicht bei NCC_SND_PAUSED)
+  │                              → Encrypt je Record
   ├─ TLS_STATE_NONE/HANDSHAKE → Kopie in die PendingSendChain (Flush nach dem Handshake)
   ├─ TLS_STATE_SHUTDOWN/ERROR → nichts senden, Rückgabe 0
-  └─ ohne TLS                 → QueueSendRaw (stoppt bei NCC_SND_PAUSED oder NCC_CLOSED)
+  └─ ohne TLS                 → QueueSendRaw (nicht bei NCC_SND_PAUSED)
+                                     │ stoppt bei NCC_CLOSED; SSPI-Tokens kommen direkt hierher
+                                     │ und ignorieren eine Sendepause
                                      │
                                      ▼
                                 DoSndIOJob: WSASend, dPendingIOJobs++, dSndQueuedIOJobs++
@@ -278,7 +282,8 @@ alle dCycleTime ms, abwechselnd vorwärts/rückwärts durch die ConnectionChain
     ├─ Pause-Timeout (dRcvPauseTimeout, 60 s ab PauseReceive)
     │     → Pool-Lock frei: OnError(NCCN_RCV_PAUSE_TIMEOUT) → QueueDestroy + Close(TRUE)
     ├─ Inaktivität (dInactivityTimeout, nicht während einer Pause)
-    │     → Disconnect(SD_SEND), QueueDestroy, Close(TRUE)
+    │     → Disconnect(SD_SEND), QueueDestroy
+    │     → Close(TRUE) nur ohne ausstehendes TLS-close_notify (der RST würde es verwerfen)
     ├─ Leave(pCritSect)
     └─ NCC_QUEUE_DESTROY und dPendingIOJobs = 0 → TryEnter → ReadyToDestroy? → zerstören
   Pool-Lock verlassen
@@ -411,8 +416,9 @@ Ereignisse einer Connection, und ihre Zustellung ist Voraussetzung für die Zers
 | Flag | Bit | Bedeutung
 
 | `NCC_RCV_PAUSED`     | 24 | Receive pausiert (`PauseReceive`): kein neuer WSARecv bis `ResumeReceive`
-| `NCC_SND_PAUSED`     | 25 | Send pausiert: `QueueSendRaw` sendet nicht. Wird in `CheckSndQueueLow`
-                              gelöscht, aber derzeit an keiner Stelle gesetzt
+| `NCC_SND_PAUSED`     | 25 | Send pausiert: `QueueSend` nimmt keine Anwendungsdaten an (SSPI-Tokens
+                              gehen trotzdem raus). Wird in `CheckSndQueueLow` gelöscht, aber derzeit
+                              an keiner Stelle gesetzt
 | `NCC_SND_QUEUE_HIGH` | 26 | Send-Queue hat `dSndHighWtrMrk` erreicht → `OnSendQueueLow` folgt
 | `NCE_ACCEPT`         | 27 | Fehler bei Accept
 | `NCE_CONNECT`        | 28 | Fehler bei Connect
@@ -444,7 +450,8 @@ Ereignisse einer Connection, und ihre Zustellung ist Voraussetzung für die Zers
 [Disconnect] → Disconnect(direction)                     ; betritt die CritSect
   → hebt eine Receive-Pause auf (außer SD_RECEIVE)
   → (TLS, Session aktiv, direction != SD_RECEIVE) TLS_Context.Shutdown → close_notify senden,
-    TCP-shutdown erst nach Antwort des Peers (Details: Disconnect-Flow)
+    TCP-shutdown erst nach Antwort des Peers, dessen Daten bis dahin zugestellt werden;
+    scheitert Shutdown: sofort TCP-shutdown, Ergebnis TLS_SHUTDOWN_FAILED (Details: Disconnect-Flow)
   → sonst: shutdown(hSocket, direction) → NCC_SHUTDOWN_xxx setzen
   → PostQueuedCompletionStatus(DISCONNECTED)
 
@@ -467,12 +474,13 @@ Disconnect(SD_SEND oder SD_BOTH)
   ResumeReceive (eine Pause würde die Antwort des Peers blockieren)
   if TLS + TLS_STATE_DATA:
     TLS_Context.Shutdown → close_notify via SendToken → QueueSendRaw
-    NCC_TLS_SHUTDOWN_PENDING setzen, LastTime = jetzt
-    ExitMethod (kein TCP-Shutdown noch!)
-  else:
-    shutdown(hSocket, SD_SEND)
-    NCC_SHUTDOWN_SND_LOCAL setzen
-    PostQueuedCompletionStatus(DISCONNECTED) (wenn noch nicht gepostet)
+    Erfolg → NCC_TLS_SHUTDOWN_PENDING setzen, LastTime = jetzt
+             ExitMethod (kein TCP-Shutdown noch! Daten des Peers werden weiter zugestellt,
+             sein close_notify schließt den Abbau in OnReceivedTLS ab)
+    Fehler → Ergebnis TLS_SHUTDOWN_FAILED (TLS-State ERROR), weiter wie ohne TLS
+  shutdown(hSocket, direction)
+  NCC_SHUTDOWN_xxx_LOCAL setzen
+  PostQueuedCompletionStatus(DISCONNECTED) mit dem Ergebnis (wenn noch nicht gepostet)
 ----
 
 === Peer-initiierter Disconnect (FIN empfangen)
@@ -481,8 +489,8 @@ Disconnect(SD_SEND oder SD_BOTH)
 OnReceived: dBytesConsumed == 0 (FIN)
   NCC_SHUTDOWN_SND_REMOTE setzen
   if NCC_TLS_SHUTDOWN_PENDING:
-    → Initiator-Pfad: Peer sendet FIN statt close_notify → Shutdown abschließen,
-      DISCONNECTED mit NO_ERROR
+    → Initiator-Pfad: Peer sendet FIN statt close_notify → eigener FIN,
+      DISCONNECTED (SD_SEND) mit TLS_TRUNCATED
   elseif pTLSContext != NULL:
     if NCC_SHUTDOWN_SND_LOCAL:
       → Bereits komplett (Responder hat schon close_notify gesendet) → nichts tun
@@ -660,7 +668,9 @@ und überwacht:
 | `dInactivityTimeout`
 | 10 s
 | Keine IO-Aktivität (nicht während einer Pause): `Disconnect(SD_SEND)`, `QueueDestroy`,
-  `Close(TRUE)`. 0 = kein Timeout. Die Test-Server setzen 60 s.
+  `Close(TRUE)` – Letzteres nicht, solange ein TLS-close_notify aussteht (dann beendet die
+  Antwort des Peers oder der TLS-Shutdown-Timeout die Verbindung). 0 = kein Timeout. Die
+  Test-Server setzen 60 s.
 
 | `dHandshakeTimeout`
 | 15 s
@@ -811,6 +821,8 @@ Relevante Berührungspunkte:
 * `ApplyTLSConfig` → Konfiguration aus `TLS_Connection_Config` übertragen
 * `NCC_TLS_SHUTDOWN_PENDING` → TLS-Shutdown-Lifecycle (siehe TLS-Architecture.adoc)
 * FIN ohne close_notify → `OnDisconnected` mit `TLS_TRUNCATED`
+* Half-Close: nach unserem close_notify werden Daten des Peers bis zu seinem close_notify
+  zugestellt (`TLS_Context.bCloseNotifyReceived`)
 
 == Verwandte Dokumentation
 

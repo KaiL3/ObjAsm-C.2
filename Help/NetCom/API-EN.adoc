@@ -268,6 +268,11 @@ The connection was logically disconnected. Delivered *asynchronously* in the wor
   connection with a FIN but without close_notify. The data it sent last can be missing. Many
   peers skip close_notify (e.g. .NET `SslStream` without `ShutdownAsync`); a protocol that uses
   the end of the connection as the end of a message must treat it as an error.
+  This also applies after our own close_notify (`Disconnect`): the peer's data is still
+  delivered until its close_notify (half-close), and a FIN without close_notify is
+  `TLS_TRUNCATED` then as well.
+* `dError = TLS_SHUTDOWN_FAILED` — our close_notify could not be generated or sent; the
+  connection was ended with a TCP FIN only.
 
 `OnDisconnected` is delivered exactly once per connection.
 
@@ -431,11 +436,82 @@ validated successfully.
   target name is mandatory and must match the certificate (CN/SAN; an IP address target needs
   an IP entry in the SAN).
 * *Server:* a client certificate is only requested and validated with `SetMutualAuth, TRUE`
-  (`TLS_CertValidator.ValidateClient`, client authentication EKU).
+  (`TLS_CertValidator.ValidateClientEx`, client authentication EKU). SChannel does not map
+  client certificates to Windows accounts (`SCH_CRED_NO_SYSTEM_MAPPER`).
 * *Validator:* `TLS_SChannelContext.Init` installs `TLS_DefaultCertValidator` (chain,
   trust, validity, EKU, host name; no revocation check). `SetCertValidator, pMyValidator`
   replaces it. `SetCertValidator, NULL` (or not calling it) keeps the context's default -
   it does *not* disable validation. A context without any validator rejects every peer.
+
+IMPORTANT: With the default validator, mutual authentication accepts *every* client
+certificate that chains to a trusted root and has the client authentication EKU. Which clients
+are admitted (issuers, single certificates, permissions) is decided by an own validator.
+
+=== Own Validator
+
+`TLS_CertValidator` is the extension point for own validation rules (strategy pattern).
+After the handshake, before the session becomes usable, `ValidatePeer` calls one of the Ex
+methods. Their base implementations forward to the short methods:
+
+[cols="2,3,3",options="header"]
+|===
+| Method | Called for | Base implementation
+| `ValidateEx, pCert, pszServerName, pTLSContext, pConnection`
+| Client: server certificate. `pszServerName` is the target name (ANSI) or NULL without a
+  name check.
+| `Validate, pCert, pszServerName`
+| `ValidateClientEx, pCert, pTLSContext, pConnection`
+| Server with mutual authentication: client certificate.
+| `ValidateClient, pCert` (default: `Validate, pCert, NULL`)
+|===
+
+A validator overrides either the short methods (certificate only) or the Ex methods
+(certificate, TLS context and connection). To keep the default checks, derive from
+`TLS_DefaultCertValidator` and call them with `ACall` first:
+
+[source,asm]
+----
+Object MyClientValidator,, TLS_DefaultCertValidator
+  RedefineMethod  ValidateClientEx, POINTER, POINTER, POINTER
+ObjectEnd
+
+Method MyClientValidator.ValidateClientEx, uses xsi, pCertContext:POINTER, \
+                                         pTLSContext:POINTER, pConnection:POINTER
+  SetObject xsi
+  ACall xsi.ValidateClientEx, pCertContext, pTLSContext, pConnection  ;Chain, validity, EKU
+  .if eax == S_OK
+    ; Own rules: issuer, thumbprint, [pConnection].RemoteAddr ...
+    ; Reject: mov eax, E_ACCESSDENIED (or another HRESULT)
+    ; Store the identity for the protocol in [pConnection].pData
+  .endif
+MethodEnd
+
+; Application: create an instance, Init, set it in the config
+OCall pTLSConfig::TLS_Connection_Config.SetCertValidator, pMyValidator
+----
+
+Rules:
+
+* Only `S_OK` admits the peer. Any other value rejects it: the handshake ends with
+  `TLS_CERTIFICATE_INVALID`, the value is stored in `dLastError` and arrives as `dError` in
+  `OnHandshakeFailed`. The validator does *not* call `Disconnect`, the context does.
+* The `CERT_CONTEXT` is only valid during the call. Keep it with
+  `CertDuplicateCertificateContext`.
+* The call runs on a worker thread inside the connection's critical section. A validator in a
+  shared config is called by several worker threads at the same time: keep its own data
+  immutable or protect it.
+* Neither the context nor the config owns the validator. It must outlive all connections that
+  use it.
+* Per-connection results (e.g. the client identity) belong into the protocol data
+  `[pConnection].pData`; the protocol can read them from `OnHandshakeComplete` on.
+* Never call an Ex method from `Validate` / `ValidateClient` (endless recursion through the
+  base implementation).
+* TLS 1.2: when the server validator rejects, the server's Finished has already been sent. The
+  client sees a completed handshake and then the close.
+
+A complete example is `TestClientValidator` in the TLS Test server
+(`Projects/X/NetCom/TLS Test/TLS Test Server/NetComTLSServer_Protocol.inc`): default checks,
+SHA-1 thumbprint against the INI setting `ClientThumbprint`, thumbprint in the protocol data.
 
 === Server Certificate Provider
 
@@ -605,7 +681,7 @@ a supervisor.
 
 | Disconnect behavior
 | TCP FIN immediately
-| TLS close_notify → wait for peer → then TCP FIN
+| TLS close_notify → wait for the peer (its data is still delivered until then) → then TCP FIN
 
 | Timeout on disconnect
 | Not relevant

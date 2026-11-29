@@ -294,6 +294,15 @@ Schließt der Peer nur per TCP-FIN, ohne close_notify, meldet `OnDisconnected` a
 regelmäßig. Bedeutsam ist es für Protokolle, bei denen das Verbindungsende eine Nachricht
 abschließt: Die letzte Nachricht kann dann unvollständig sein.
 
+==== Half-Close nach eigenem Disconnect
+
+Nach unserem close_notify (`Disconnect(SD_SEND)`) darf der Peer noch Daten senden, bis er selbst
+close_notify schickt (RFC 8446 §6.1), z.B. die Antwort auf eine Anfrage. NetCom stellt diese
+Daten weiter über `IsDataComplete?` / `ProcessData` zu; `QueueSend` nimmt nichts mehr an. Das
+close_notify des Peers beendet den Abbau (`OnDisconnected(SD_SEND, NO_ERROR)`), ein FIN ohne
+close_notify ergibt `TLS_TRUNCATED`. Konnte unser close_notify nicht gesendet werden, folgt sofort
+der TCP-FIN und `OnDisconnected` meldet `TLS_SHUTDOWN_FAILED` (111111144).
+
 == Schema: TLS-Server
 
 === Phase 1: Initialisierung (UI-Thread)
@@ -331,8 +340,9 @@ Method MyServerProtocol.Init, uses xsi, pOwner:POINTER
           offset $ObjTmpl(MyServerCertProvider)
 
     ; Optional: Client-Zertifikat anfordern und verlangen (Mutual Auth). Geprüft wird
-    ; es mit TLS_CertValidator.ValidateClient (Default: TLS_DefaultCertValidator,
-    ; EKU Client-Authentifizierung); ein eigener Validator ist optional.
+    ; es mit TLS_CertValidator.ValidateClientEx (Default: TLS_DefaultCertValidator,
+    ; EKU Client-Authentifizierung - nimmt JEDES vertrauenswürdige Client-Zertifikat an).
+    ; Nur bestimmte Clients zulassen: eigener Validator (API-Referenz "Eigener Validator").
     ; OCall [xsi].pTLSConfig::TLS_Connection_Config.SetMutualAuth, TRUE
     ; OCall [xsi].pTLSConfig::TLS_Connection_Config.SetCertValidator, pValidator
   .endif
@@ -590,6 +600,7 @@ NOTE: Die Werte der `TLS_xxx`- und `NCCN_xxx`-Codes entstehen per `AddErrMsg` fo
 | Default des Context
 | Eigener Validator. NULL/kein Aufruf = `TLS_DefaultCertValidator` aus
   `TLS_SChannelContext.Init` (Chain + Trust + EKU + CN/SAN). Abschalten ist nicht möglich.
+  Aufgerufen wird `ValidateEx` (Zertifikat, Target-Name, Context, Verbindung).
 
 | `SetClientCertProvider`
 | NULL
@@ -621,7 +632,9 @@ NOTE: Die Werte der `TLS_xxx`- und `NCCN_xxx`-Codes entstehen per `AddErrMsg` fo
 
 | `SetCertValidator`
 | Default des Context
-| Prüft Client-Zertifikate über `ValidateClient` (nur bei MutualAuth=TRUE)
+| Prüft Client-Zertifikate über `ValidateClientEx` (Zertifikat, Context, Verbindung; nur bei
+  MutualAuth=TRUE). Der Default nimmt jedes vertrauenswürdige Client-Zertifikat an; die
+  Zulassung einzelner Clients gehört in einen eigenen Validator.
 
 | `SetCipherSuites`
 | SChannel-Default
@@ -656,7 +669,7 @@ ConnectTo(Protocol, Addr)
   |                          +- OnReceivedTLS
   |                          |   +- ProcessHandshakeData
   |                          |       +- Handshake komplett!
-  |                          |           +- CertValidator.Validate
+  |                          |           +- CertValidator.ValidateEx
   |                          |           +- Protocol.OnHandshakeComplete
   |                          |
   |   <-- PostMessage -------+ (UI-Thread kann jetzt senden)

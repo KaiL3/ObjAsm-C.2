@@ -271,6 +271,11 @@ Verbindung logisch getrennt. Wird *asynchron* im Worker-Thread geliefert.
   eine TLS-Verbindung per FIN ohne close_notify beendet. Die zuletzt gesendeten Daten können
   fehlen. Viele Peers lassen close_notify weg (z.B. .NET `SslStream` ohne `ShutdownAsync`); ein
   Protokoll, das das Verbindungsende als Nachrichtenende nutzt, muss es als Fehler behandeln.
+  Das gilt auch nach unserem eigenen close_notify (`Disconnect`): Bis zum close_notify des Peers
+  werden dessen Daten weiter zugestellt (Half-Close), ein FIN ohne close_notify ist dann ebenfalls
+  `TLS_TRUNCATED`.
+* `dError = TLS_SHUTDOWN_FAILED` — unser close_notify konnte nicht erzeugt oder gesendet werden;
+  die Verbindung wurde nur per TCP-FIN beendet.
 
 `OnDisconnected` wird pro Connection genau einmal geliefert.
 
@@ -426,12 +431,83 @@ erfolgreich geprüft wurde.
   Target-Name Pflicht und muss zum Zertifikat passen (CN/SAN; ein IP-Adressen-Ziel braucht
   einen IP-Eintrag im SAN).
 * *Server:* Ein Client-Zertifikat wird nur mit `SetMutualAuth, TRUE` angefordert und geprüft
-  (`TLS_CertValidator.ValidateClient`, EKU Client-Authentifizierung).
+  (`TLS_CertValidator.ValidateClientEx`, EKU Client-Authentifizierung). SChannel ordnet
+  Client-Zertifikate keinem Windows-Konto zu (`SCH_CRED_NO_SYSTEM_MAPPER`).
 * *Validator:* `TLS_SChannelContext.Init` installiert `TLS_DefaultCertValidator` (Kette,
   Vertrauen, Gültigkeit, EKU, Hostname; keine Sperrlistenprüfung). `SetCertValidator,
   pMeinValidator` ersetzt ihn. `SetCertValidator, NULL` (oder kein Aufruf) behält den Default
   des Context bei – die Prüfung wird damit *nicht* abgeschaltet. Ein Context ganz ohne
   Validator lehnt jeden Peer ab.
+
+IMPORTANT: Mit dem Default-Validator nimmt Mutual Auth *jedes* Client-Zertifikat an, das zu
+einer vertrauenswürdigen Root passt und die EKU Client-Authentifizierung hat. Welche Clients
+zugelassen werden (Aussteller, einzelne Zertifikate, Rechte), entscheidet ein eigener Validator.
+
+=== Eigener Validator
+
+`TLS_CertValidator` ist der Erweiterungspunkt für eigene Prüfregeln (Strategy-Pattern).
+`ValidatePeer` ruft nach dem Handshake, bevor die Session nutzbar wird, eine der
+Ex-Methoden auf. Ihre Basisimplementierung reicht an die kurze Methode weiter:
+
+[cols="2,3,3",options="header"]
+|===
+| Methode | Aufruf | Basisimplementierung
+| `ValidateEx, pCert, pszServerName, pTLSContext, pConnection`
+| Client: Server-Zertifikat. `pszServerName` ist der Target-Name (ANSI) oder NULL ohne
+  Namensprüfung.
+| `Validate, pCert, pszServerName`
+| `ValidateClientEx, pCert, pTLSContext, pConnection`
+| Server mit Mutual Auth: Client-Zertifikat.
+| `ValidateClient, pCert` (Default: `Validate, pCert, NULL`)
+|===
+
+Ein Validator überschreibt entweder die kurzen Methoden (nur das Zertifikat) oder die
+Ex-Methoden (Zertifikat, TLS-Context und Verbindung). Wer die Standardprüfung behalten will,
+leitet von `TLS_DefaultCertValidator` ab und ruft sie mit `ACall` zuerst auf:
+
+[source,asm]
+----
+Object MyClientValidator,, TLS_DefaultCertValidator
+  RedefineMethod  ValidateClientEx, POINTER, POINTER, POINTER
+ObjectEnd
+
+Method MyClientValidator.ValidateClientEx, uses xsi, pCertContext:POINTER, \
+                                         pTLSContext:POINTER, pConnection:POINTER
+  SetObject xsi
+  ACall xsi.ValidateClientEx, pCertContext, pTLSContext, pConnection  ;Kette, Gültigkeit, EKU
+  .if eax == S_OK
+    ; Eigene Regeln: Aussteller, Thumbprint, [pConnection].RemoteAddr ...
+    ; Ablehnen: mov eax, E_ACCESSDENIED (oder ein anderes HRESULT)
+    ; Identität für das Protokoll in [pConnection].pData ablegen
+  .endif
+MethodEnd
+
+; Anwendung: Instanz anlegen, Init, in der Config setzen
+OCall pTLSConfig::TLS_Connection_Config.SetCertValidator, pMyValidator
+----
+
+Regeln:
+
+* Nur `S_OK` lässt den Peer zu. Jeder andere Wert lehnt ab: Der Handshake endet mit
+  `TLS_CERTIFICATE_INVALID`, der Wert steht in `dLastError` und kommt als `dError` in
+  `OnHandshakeFailed` an. Der Validator ruft *nicht* `Disconnect` auf, das macht der Context.
+* Das `CERT_CONTEXT` gilt nur während des Aufrufs. Wer es behalten will, braucht
+  `CertDuplicateCertificateContext`.
+* Der Aufruf läuft im Worker-Thread innerhalb der Critical Section der Verbindung. Ein
+  Validator in einer gemeinsamen Config wird von mehreren Worker-Threads gleichzeitig
+  aufgerufen: eigene Daten unveränderlich halten oder schützen.
+* Weder Context noch Config besitzen den Validator. Er muss alle Verbindungen überleben, die
+  ihn verwenden.
+* Ergebnisse pro Verbindung (z.B. die Client-Identität) gehören in die Protokolldaten
+  `[pConnection].pData`; das Protokoll kann sie ab `OnHandshakeComplete` lesen.
+* Aus `Validate` / `ValidateClient` nie eine Ex-Methode aufrufen (Endlosrekursion über die
+  Basisimplementierung).
+* TLS 1.2: Lehnt der Server-Validator ab, ist das Finished des Servers schon gesendet. Der
+  Client sieht einen fertigen Handshake und danach den Verbindungsabbau.
+
+Ein vollständiges Beispiel ist `TestClientValidator` im TLS Test Server
+(`Projects/X/NetCom/TLS Test/TLS Test Server/NetComTLSServer_Protocol.inc`): Standardprüfung,
+SHA-1-Thumbprint gegen die INI-Einstellung `ClientThumbprint`, Thumbprint in den Protokolldaten.
 
 === Server-Zertifikats-Provider
 
@@ -601,7 +677,8 @@ TLS-Verbindung, deren Peer nie auf close_notify antwortet, schließt der `NetCom
 
 | Disconnect-Verhalten
 | TCP FIN sofort
-| TLS close_notify → Peer-Antwort abwarten → dann TCP FIN
+| TLS close_notify → Peer-Antwort abwarten (dessen Daten werden bis dahin noch zugestellt) →
+  dann TCP FIN
 
 | Timeout bei Disconnect
 | Nicht relevant

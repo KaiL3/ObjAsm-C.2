@@ -95,10 +95,16 @@ Tokens (`SendToken`) go through `QueueSendRaw`, which stops early when `NCC_SND_
 ## 7. Shutdown and FIN
 
 - **Local** `Disconnect(SD_SEND|SD_BOTH)` in DATA: `Shutdown()` = `ApplyControlToken(SCHANNEL_SHUTDOWN)`
-  + ISC/ASC -> close_notify via `SendToken`; flag `NCC_TLS_SHUTDOWN_PENDING`; no TCP shutdown yet.
-  Next received data (peer's close_notify) -> `OnReceivedTLS` SHUTDOWN branch -> `shutdown(SD_SEND)`
-  + DISCONNECTED. Peer FIN instead -> `OnReceived` FIN branch completes. Peer silent ->
-  `NetComSupervisor` closes abortively after `dTLSShutdownTimeout`.
+  + ISC/ASC -> close_notify via `SendToken`; on success flag `NCC_TLS_SHUTDOWN_PENDING`, no TCP
+  shutdown yet. On failure (`TLS_SHUTDOWN_FAILED`, state ERROR) Disconnect does the TCP shutdown at
+  once and posts DISCONNECTED with that error.
+  Half-close: while PENDING, `OnReceivedTLS` goes to the decrypt loop in TLS_STATE_SHUTDOWN and
+  delivers the peer's data; `Decrypt` keeps the SHUTDOWN state on SEC_I_RENEGOTIATE. The peer's
+  close_notify (`SEC_I_CONTEXT_EXPIRED` -> `bCloseNotifyReceived`) completes it: PENDING cleared,
+  `shutdown(SD_SEND)` + DISCONNECTED(SD_SEND, NO_ERROR), rest of the buffer ignored. Peer FIN
+  instead -> `OnReceived` FIN branch: our FIN, DISCONNECTED(SD_SEND, TLS_TRUNCATED). Peer silent ->
+  `NetComSupervisor` closes abortively after `dTLSShutdownTimeout` (from LastTime, refreshed by
+  every completion).
 - **Peer** close_notify (`SEC_I_CONTEXT_EXPIRED`): reply with our close_notify unless the peer already
   sent FIN, then `shutdown(SD_SEND)` + DISCONNECTED(SD_RECEIVE).
 - **FIN without close_notify** (truncation): `shutdown(SD_SEND)` + DISCONNECTED with
@@ -106,7 +112,9 @@ Tokens (`SendToken`) go through `QueueSendRaw`, which stops early when `NCC_SND_
   During the initial handshake (`bHandshakeDone == FALSE`, state NONE/HANDSHAKE) additionally
   `OnHandshakeFailed` + `OnError(NULL)` with TLS_TRUNCATED and QueueDestroy + Close. With
   `NCC_SHUTDOWN_SND_LOCAL` set the sequence is already complete; after our own close_notify
-  (`NCC_TLS_SHUTDOWN_PENDING`) a FIN answer is NO_ERROR (data is discarded in SHUTDOWN anyway).
+  (`NCC_TLS_SHUTDOWN_PENDING`) a FIN answer is TLS_TRUNCATED too (direction SD_SEND).
+- Supervisor inactivity timeout: `Disconnect(SD_SEND)` + `QueueDestroy`; `Close(TRUE)` only if no
+  close_notify is pending (the RST would discard it).
 - `OnError` suppresses expected errors after `NCC_CLOSED` or after a TLS half-close.
 - `DISCONNECTED` / `CLOSED` are posted as synthetic IOCP completions exactly once
   (`NCC_DISCONNECT_POSTED`, `..._DELIVERED` flags gate destruction).
@@ -125,3 +133,12 @@ Tokens (`SendToken`) go through `QueueSendRaw`, which stops early when `NCC_SND_
   CERT_INFO), and requires an accessible private key (`CryptAcquireCertificatePrivateKey`).
 - Validation: `TLS_DefaultCertValidator` is used via its template (`$ObjTmpl`) - stateless, shared
   by all connections. Validators must stay stateless or be per connection.
+  `ValidatePeer` (after ISC/ASC SEC_E_OK, before StreamSizes / state DATA) queries
+  SECPKG_ATTR_REMOTE_CERT_CONTEXT and calls `ValidateEx(pCert, pTargetName or NULL, xsi,
+  pConnection)` on the client or, only with bMutualAuth, `ValidateClientEx(pCert, xsi, pConnection)`
+  on the server; then it frees the cert context. The call runs on the worker thread inside the
+  connection CritSect; a validator in a shared config runs concurrently for different connections.
+  Any result != S_OK -> TLS_CERTIFICATE_INVALID, dLastError = result. Per-connection results (the
+  client identity) go into `[pConnection].pData`, which the protocol owns. In TLS 1.2 the server's
+  Finished is already sent when the server validator rejects: the client sees a completed handshake
+  and then the close.

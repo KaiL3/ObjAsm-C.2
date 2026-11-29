@@ -1,13 +1,16 @@
 ; ==================================================================================================
 ; Title:      TLS_Context.inc
 ; Author:     Kai Liebenau
-; Version:    C.2.2
+; Version:    C.2.3
 ; Purpose:    ObjAsm TLS/SSL encryption support for the NetCom framework.
 ;             Defines TLS state constants, search type constants, error codes, and the abstract
 ;             TLS_Context base class used by NetComConnection for polymorphic TLS operations.
 ; Links:      - https://learn.microsoft.com/en-us/windows/win32/secauthn/schannel
 ;             - https://learn.microsoft.com/en-us/windows/win32/secauthn/creating-an-schannel-security-context
 ; Notes:      This file requires the NetCom framework objects to be loaded.
+;             Version C.2.3
+;               - bCloseNotifyReceived (set by Decrypt on the peer's close_notify, TLS half-close),
+;                 new error code TLS_SHUTDOWN_FAILED.
 ;             Version C.2.2
 ;               - New error code TLS_TRUNCATED (peer FIN without close_notify).
 ;             Version C.2.1
@@ -57,6 +60,7 @@ AddErrMsg TLS_BUFFER_ALLOC_FAILED,        "TLS-Puffer-Allokation fehlgeschlagen"
 AddErrMsg TLS_CONFIG_DURING_HANDSHAKE,    "TLS-Konfigurationsaenderung waehrend aktivem Handshake nicht erlaubt"
 AddErrMsg TLS_HANDSHAKE_TIMEOUT,          "TLS handshake timeout"
 AddErrMsg TLS_TRUNCATED,                  "TLS connection ended by the peer without close_notify"
+AddErrMsg TLS_SHUTDOWN_FAILED,            "TLS shutdown failed, no close_notify sent"
 
 
 ; ==================================================================================================
@@ -137,6 +141,7 @@ Object TLS_Context, TLS_ContextID, Primer
   DefineVariable    bVerifyServerName,    DWORD,    TRUE  ;Validate cert CN/SAN against pTargetName
   DefineVariable    bMutualAuth,          DWORD,    FALSE ;Server: request and require a client certificate
   DefineVariable    bHandshakeDone,       DWORD,    FALSE ;TRUE after the first completed handshake
+  DefineVariable    bCloseNotifyReceived, DWORD,    FALSE ;TRUE after the peer's close_notify
 
   ; Reassembly buffer (managed by derived class, accessed by NetComConnection)
   DefineVariable    pReassemblyBuffer,    POINTER,  NULL
@@ -289,7 +294,9 @@ MethodEnd
 ; --------------------------------------------------------------------------------------------------
 ; Method:     TLS_Context.SetMutualAuth
 ; Purpose:    Server side: request a client certificate during the handshake and require it.
-;             The client certificate is validated with TLS_CertValidator.ValidateClient.
+;             The client certificate is validated with TLS_CertValidator.ValidateClientEx. The
+;             default validator accepts every trusted client certificate with the client
+;             authentication EKU; restricting the clients is the job of an own validator.
 ; Arguments:  Arg1: TRUE to require a client certificate, FALSE otherwise.
 ; Return:     eax = OBJ_OK on success, TLS_CONFIG_DURING_HANDSHAKE if handshake active.
 

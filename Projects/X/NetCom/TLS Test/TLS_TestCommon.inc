@@ -1,7 +1,7 @@
 ; ==================================================================================================
 ; Title:      TLS_TestCommon.inc
 ; Author:     Kai Liebenau
-; Version:    1.1.1
+; Version:    1.1.2
 ; Purpose:    Shared code of the NetCom TLS test server and client:
 ;               - settings (defaults, INI file next to the executable),
 ;               - TLS configuration snapshots (TLS_Connection_Config + certificate provider),
@@ -9,6 +9,9 @@
 ;               - statistics, message scanning and connection test actions.
 ; Notes:      The including .asm file must define TLS_TEST_ROLE (TLS_TEST_ROLE_SERVER or
 ;             TLS_TEST_ROLE_CLIENT) before including this file.
+;             Version 1.1.2, November 2026
+;               - Server: ClientThumbprint setting (INI only) for the example client certificate
+;                 validator (TestClientValidator).
 ;             Version 1.1.1, November 2026
 ;               - Statistics: disconnects without close_notify (TLS_TRUNCATED).
 ;             Version 1.1.0, November 2026
@@ -40,6 +43,7 @@ TT_MAX_CIPHERS          equ   32                        ;Max. ALG_IDs in the cip
 ;fits into one IOJob, and a WSARecv fetches up to this many BYTEs at once.
 TT_IOJOB_BUFFER_SIZE    equ   16*1024 + 1024
 TT_MAX_CERT_BYTES       equ   64                        ;Max. bytes of a thumbprint / serial
+TT_SHA1_SIZE            equ   20                        ;Bytes of a SHA-1 certificate thumbprint
 TT_STORE_LEN            equ   64                        ;Characters incl. ZTC
 TT_TEXT_LEN             equ   256                       ;Characters incl. ZTC
 
@@ -69,6 +73,7 @@ TLS_TEST_SETTINGS struct
   cCertValue        CHR     TT_TEXT_LEN dup(?)          ;Subject / thumbprint hex / serial hex
   cTargetName       CHR     TT_TEXT_LEN dup(?)          ;Client: SNI name, empty = server address
   cCiphers          CHR     TT_TEXT_LEN dup(?)          ;ALG_ID hex list, empty = default
+  cClientThumbprint CHR     TT_TEXT_LEN dup(?)          ;Server: allowed client cert (SHA-1 hex), empty = any
 TLS_TEST_SETTINGS ends
 PTLS_TEST_SETTINGS typedef ptr TLS_TEST_SETTINGS
 
@@ -230,6 +235,9 @@ TestSettingsLoad proc
   TT_INI_GETSTR cCertValue,     "CertValue",  TT_TEXT_LEN
   TT_INI_GETSTR cTargetName,    "TargetName", TT_TEXT_LEN
   TT_INI_GETSTR cCiphers,       "Ciphers",    TT_TEXT_LEN
+if TLS_TEST_ROLE eq TLS_TEST_ROLE_SERVER
+  TT_INI_GETSTR cClientThumbprint, "ClientThumbprint", TT_TEXT_LEN
+endif
   ret
 TestSettingsLoad endp
 
@@ -259,6 +267,9 @@ TestSettingsSave proc
   TT_INI_PUTSTR cCertValue,     "CertValue"
   TT_INI_PUTSTR cTargetName,    "TargetName"
   TT_INI_PUTSTR cCiphers,       "Ciphers"
+if TLS_TEST_ROLE eq TLS_TEST_ROLE_SERVER
+  TT_INI_PUTSTR cClientThumbprint, "ClientThumbprint"
+endif
   ret
 TestSettingsSave endp
 

@@ -1,13 +1,24 @@
 ; ==================================================================================================
 ; Title:      TLS_SChannelContext.inc
 ; Author:     Kai Liebenau
-; Version:    C.2.1
+; Version:    C.2.3
 ; Purpose:    ObjAsm SChannel/SSPI-based implementation of TLS_Context.
 ;             Manages SSPI credentials, security contexts, internal reassembly and encryption
 ;             buffers for TLS record processing.
 ; Links:      - https://learn.microsoft.com/en-us/windows/win32/secauthn/schannel
 ;             - https://learn.microsoft.com/en-us/windows/win32/api/sspi/
 ; Notes:      Requires TLS_Context.inc to be loaded before this file.
+;             Version C.2.3
+;               - ValidatePeer calls TLS_CertValidator.ValidateEx / ValidateClientEx with the
+;                 context and the connection, so validators can decide per connection.
+;               - Server credentials use SCH_CRED_NO_SYSTEM_MAPPER: SChannel does not try to map
+;                 client certificates to Windows accounts (authorization is up to the validator).
+;             Version C.2.2
+;               - Shutdown checks ApplyControlToken, ISC/ASC and the queued close_notify token and
+;                 returns TLS_SHUTDOWN_FAILED (the caller falls back to a TCP shutdown).
+;               - SendToken returns whether the token was queued completely.
+;               - Decrypt sets bCloseNotifyReceived on SEC_I_CONTEXT_EXPIRED and keeps
+;                 TLS_STATE_SHUTDOWN on SEC_I_RENEGOTIATE after our close_notify (half-close).
 ;             Version C.2.1
 ;               - bHandshakeDone moved to TLS_Context (used by the NetComSupervisor handshake
 ;                 timeout).
@@ -32,6 +43,9 @@ ifndef SCHANNEL_CRED_VERSION
 endif
 ifndef SCH_CRED_NO_DEFAULT_CREDS
   SCH_CRED_NO_DEFAULT_CREDS equ   00000010h
+endif
+ifndef SCH_CRED_NO_SYSTEM_MAPPER
+  SCH_CRED_NO_SYSTEM_MAPPER equ   00000002h
 endif
 ifndef SCH_USE_STRONG_CRYPTO
   SCH_USE_STRONG_CRYPTO     equ   00400000h
@@ -426,6 +440,7 @@ Method TLS_SChannelContext.Init, uses xsi, pOwner:POINTER
   ; Reset client/server mode and connection pointer
   mov [xsi].bIsClient, FALSE
   mov [xsi].bHandshakeDone, FALSE
+  mov [xsi].bCloseNotifyReceived, FALSE
   mov [xsi].pConnection, NULL
 
   ; Set default certificate validator (can be overridden via SetCertValidator)
@@ -686,8 +701,12 @@ MethodEnd
 ;             DecryptMessage is called. On success (SEC_E_OK), the plaintext pointer is returned
 ;             pointing directly into the reassembly buffer (caller must consume before next call).
 ;             On SEC_E_INCOMPLETE_MESSAGE, returns 0 bytes (need more data, not an error).
-;             On SEC_I_RENEGOTIATE, transitions to TLS_STATE_HANDSHAKE.
-;             On SEC_I_CONTEXT_EXPIRED, transitions to TLS_STATE_SHUTDOWN.
+;             On SEC_I_RENEGOTIATE, transitions to TLS_STATE_HANDSHAKE (not after our own
+;             close_notify: the state stays TLS_STATE_SHUTDOWN, see below).
+;             On SEC_I_CONTEXT_EXPIRED (peer close_notify), transitions to TLS_STATE_SHUTDOWN and
+;             sets bCloseNotifyReceived.
+;             Also called in TLS_STATE_SHUTDOWN after our close_notify: the peer may send data
+;             until its own close_notify (half-close).
 ;             On any other error, transitions to TLS_STATE_ERROR.
 ;             SECBUFFER_EXTRA data is moved to the start of the reassembly buffer for the next
 ;             record (overlap-safe via MemMove).
@@ -809,7 +828,12 @@ Method TLS_SChannelContext.Decrypt, uses xbx xdi xsi, pCiphertext:POINTER, dSize
 
   .elseif dStatus == SEC_I_RENEGOTIATE
     ; --- SEC_I_RENEGOTIATE: Transition to handshake state ---
-    mov [xsi].dState, TLS_STATE_HANDSHAKE
+    ;After our close_notify no handshake is started any more: a post-handshake message of the
+    ;peer (TLS 1.3 NewSessionTicket, KeyUpdate) is skipped, the state stays TLS_STATE_SHUTDOWN
+    ;and decryption goes on until the peer's close_notify.
+    .if [xsi].dState != TLS_STATE_SHUTDOWN
+      mov [xsi].dState, TLS_STATE_HANDSHAKE
+    .endif
     mov xbx, ppPlaintext
     mov POINTER ptr [xbx], NULL
     mov xbx, pdPlaintextSize
@@ -837,8 +861,9 @@ Method TLS_SChannelContext.Decrypt, uses xbx xdi xsi, pCiphertext:POINTER, dSize
     jmp @@Exit
 
   .elseif dStatus == SEC_I_CONTEXT_EXPIRED
-    ; --- SEC_I_CONTEXT_EXPIRED: Peer initiated shutdown ---
+    ; --- SEC_I_CONTEXT_EXPIRED: Peer close_notify (it initiated, or it answers ours) ---
     mov [xsi].dState, TLS_STATE_SHUTDOWN
+    mov [xsi].bCloseNotifyReceived, TRUE
     mov xbx, ppPlaintext
     mov POINTER ptr [xbx], NULL
     mov xbx, pdPlaintextSize
@@ -867,20 +892,30 @@ MethodEnd
 ; Purpose:    Sends an SSPI output token (handshake message, alert or shutdown token) unencrypted
 ;             to the peer and releases the SSPI allocated memory.
 ; Arguments:  Arg1: -> SecBuffer (pvBuffer allocated by SSPI or NULL).
-; Return:     Nothing. The SecBuffer is reset (pvBuffer = NULL, cbBuffer = 0).
+; Return:     eax = TRUE if the token was queued completely or there was none, FALSE if it could
+;             not be sent (no connection, connection closed, out of memory).
+;             The SecBuffer is reset (pvBuffer = NULL, cbBuffer = 0).
 
-Method TLS_SChannelContext.SendToken, uses xbx xsi, pSecBuf:POINTER
+Method TLS_SChannelContext.SendToken, uses xbx xdi xsi, pSecBuf:POINTER
   SetObject xsi
   mov xbx, pSecBuf
+  mov edi, TRUE
   .if [xbx].SecBuffer.pvBuffer != NULL
-    .if [xbx].SecBuffer.cbBuffer != 0 && [xsi].pConnection != NULL
-      OCall [xsi].pConnection::NetComConnection.QueueSendRaw, \
-            [xbx].SecBuffer.pvBuffer, [xbx].SecBuffer.cbBuffer
+    .if [xbx].SecBuffer.cbBuffer != 0
+      mov edi, FALSE
+      .if [xsi].pConnection != NULL
+        OCall [xsi].pConnection::NetComConnection.QueueSendRaw, \
+              [xbx].SecBuffer.pvBuffer, [xbx].SecBuffer.cbBuffer
+        .if eax == [xbx].SecBuffer.cbBuffer
+          mov edi, TRUE
+        .endif
+      .endif
     .endif
     invoke FreeContextBuffer, [xbx].SecBuffer.pvBuffer
     mov [xbx].SecBuffer.pvBuffer, NULL
     mov [xbx].SecBuffer.cbBuffer, 0
   .endif
+  mov eax, edi
 MethodEnd
 
 ; --------------------------------------------------------------------------------------------------
@@ -933,7 +968,9 @@ MethodEnd
 ;               validate anything itself because of ISC_REQ_MANUAL_CRED_VALIDATION). If
 ;               bVerifyServerName is set, a target name is mandatory, too.
 ;             - Server: only with bMutualAuth. Then a client certificate and a validator are
-;               mandatory; the certificate is checked with TLS_CertValidator.ValidateClient.
+;               mandatory; the certificate is checked with TLS_CertValidator.ValidateClientEx.
+;             The validator gets the context and the connection (ValidateEx / ValidateClientEx;
+;             the base implementations forward to Validate / ValidateClient).
 ; Arguments:  None.
 ; Return:     eax = OBJ_OK or TLS_CERTIFICATE_INVALID (reason in dLastError).
 
@@ -971,6 +1008,7 @@ Method TLS_SChannelContext.ValidatePeer, uses xbx xsi
     jmp @@Exit
   .endif
 
+  mov xbx, [xsi].pConnection                            ;Register: avoids a memory to stack move
   .if [xsi].bIsClient != FALSE
     ; --- Client side: validate the server certificate ---
     .if [xsi].bVerifyServerName != FALSE
@@ -979,13 +1017,14 @@ Method TLS_SChannelContext.ValidatePeer, uses xbx xsi
         mov [xsi].dLastError, CERT_E_CN_NO_MATCH
         jmp @@Exit
       .endif
-      OCall [xsi].pCertValidator::TLS_CertValidator.Validate, pCertContext, [xsi].pTargetName
+      OCall [xsi].pCertValidator::TLS_CertValidator.ValidateEx, pCertContext, \
+                                                                [xsi].pTargetName, xsi, xbx
     .else
-      OCall [xsi].pCertValidator::TLS_CertValidator.Validate, pCertContext, NULL
+      OCall [xsi].pCertValidator::TLS_CertValidator.ValidateEx, pCertContext, NULL, xsi, xbx
     .endif
   .else
     ; --- Server side: validate the client certificate ---
-    OCall [xsi].pCertValidator::TLS_CertValidator.ValidateClient, pCertContext
+    OCall [xsi].pCertValidator::TLS_CertValidator.ValidateClientEx, pCertContext, xsi, xbx
   .endif
   .if eax != 0
     mov [xsi].dLastError, eax
@@ -1409,6 +1448,7 @@ Method TLS_SChannelContext.StartClientHandshake, uses xbx xdi xsi, pConnection:P
   ; Set client mode flag
   mov [xsi].bIsClient, TRUE
   mov [xsi].bHandshakeDone, FALSE
+  mov [xsi].bCloseNotifyReceived, FALSE
 
   ; Store connection pointer for later use in ProcessHandshakeData
   m2m [xsi].pConnection, pConnection, xax
@@ -1497,6 +1537,7 @@ Method TLS_SChannelContext.StartServerHandshake, uses xbx xsi, pConnection:POINT
   ; Set server mode flag
   mov [xsi].bIsClient, FALSE
   mov [xsi].bHandshakeDone, FALSE
+  mov [xsi].bCloseNotifyReceived, FALSE
 
   ; Store connection pointer for later use in ProcessHandshakeData
   m2m [xsi].pConnection, pConnection, xax
@@ -1537,9 +1578,11 @@ MethodEnd
 ;             the shutdown token. The token is sent to the peer via QueueSendRaw, and the state
 ;             transitions to TLS_STATE_SHUTDOWN.
 ; Arguments:  Arg1: -> NetComConnection.
-; Return:     eax = OBJ_OK on success, TLS_HANDSHAKE_FAILED on failure.
+; Return:     eax = OBJ_OK if the close_notify token was queued, otherwise TLS_SHUTDOWN_FAILED
+;             (dLastError holds a failed SSPI status; the state is TLS_STATE_ERROR then).
 
 Method TLS_SChannelContext.Shutdown, uses xbx xdi xsi, pConnection:POINTER
+  local dStatus:DWORD
   local ShutdownToken:DWORD
   local OutBuffer:SecBuffer
   local OutBufferDesc:SecBufferDesc
@@ -1586,7 +1629,7 @@ Method TLS_SChannelContext.Shutdown, uses xbx xdi xsi, pConnection:POINTER
     ; ApplyControlToken failed - set error state
     mov [xsi].dLastError, eax
     mov [xsi].dState, TLS_STATE_ERROR
-    mov eax, TLS_HANDSHAKE_FAILED
+    mov eax, TLS_SHUTDOWN_FAILED
     jmp @@Exit
   .endif
 
@@ -1638,11 +1681,29 @@ Method TLS_SChannelContext.Shutdown, uses xbx xdi xsi, pConnection:POINTER
            addr tsExpiry              ; ptsExpiry
   .endif
 
-  ; No more application data from now on, then send the close_notify token (unencrypted,
-  ; it is already protected by SChannel) and free it
+  mov dStatus, eax
+
+  ; No more application data from now on
   mov [xsi].dState, TLS_STATE_SHUTDOWN
   m2m [xsi].pConnection, pConnection, xax
+  .if SDWORD ptr dStatus < 0 || OutBuffer.pvBuffer == NULL || OutBuffer.cbBuffer == 0
+    ; No close_notify token: the context cannot be shut down cleanly
+    .if SDWORD ptr dStatus < 0
+      m2m [xsi].dLastError, dStatus, eax
+    .endif
+    OCall xsi.FreeToken, addr OutBuffer
+    mov [xsi].dState, TLS_STATE_ERROR
+    mov eax, TLS_SHUTDOWN_FAILED
+    jmp @@Exit
+  .endif
+
+  ; Send the close_notify token (unencrypted, it is already protected by SChannel) and free it
   OCall xsi.SendToken, addr OutBuffer
+  .if eax == FALSE
+    mov [xsi].dState, TLS_STATE_ERROR
+    mov eax, TLS_SHUTDOWN_FAILED
+    jmp @@Exit
+  .endif
 
   mov eax, OBJ_OK
 
@@ -1707,8 +1768,9 @@ Method TLS_SChannelContext.InitCredentials, uses xbx xsi, dUsage:DWORD, pSNIHost
     lea xax, pCertContext
     mov SchannelCred.paCred, xax
 
-    ; Server flags: use strong crypto
-    mov SchannelCred.dwFlags, SCH_USE_STRONG_CRYPTO
+    ; Server flags: strong crypto, no mapping of client certificates to Windows accounts
+    ; (mutual authentication is decided by the certificate validator only)
+    mov SchannelCred.dwFlags, SCH_USE_STRONG_CRYPTO or SCH_CRED_NO_SYSTEM_MAPPER
 
   .else
     ; --- Client mode: Anonymous credentials (no certificate) ---

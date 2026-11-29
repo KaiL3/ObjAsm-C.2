@@ -18,7 +18,7 @@ receive/send code - most past bugs were ordering, buffer-ownership or state-tran
 | `TLS_Context.inc` | Abstract base (Primer): state constants `TLS_STATE_*`, search constants, TLS error codes (`AddErrMsg`, base 111111130), `SP_PROT_*` fallbacks, config setters, shared reassembly-buffer fields |
 | `TLS_SChannelContext.inc/.asm` | SChannel implementation: credentials, ISC/ASC handshake, Encrypt/Decrypt, shutdown, peer validation, buffers |
 | `TLS_Connection_Config.inc` | Shareable config container (target name, protocols, cipher ALG_IDs, validator, providers, verify-name, mutual auth). Included by `NetCom.inc` |
-| `TLS_CertValidator.inc` | Abstract validator: `Validate(pCert, pszServerNameA)`, `ValidateClient(pCert)` |
+| `TLS_CertValidator.inc` | Abstract validator (extension point for own policies): `Validate(pCert, pszServerNameA)`, `ValidateClient(pCert)`; `ValidateEx(pCert, pszServerNameA, pTLSContext, pConnection)` / `ValidateClientEx(pCert, pTLSContext, pConnection)` are what `ValidatePeer` calls, their base implementations forward to the short ones. Rules for own validators in the object header |
 | `TLS_DefaultCertValidator.inc` | CertGetCertificateChain + CERT_CHAIN_POLICY_SSL, EKU check, hostname check, fail closed, **no revocation check** |
 | `TLS_CertProvider.inc` | Shared store lookup `FindCert` (subject / thumbprint / serial; verifies private key) |
 | `TLS_ClientCertProvider.inc`, `TLS_ServerCertProvider.inc` | Abstract `GetClientCert` / `GetServerCert(pSNIA, dLen)` |
@@ -67,7 +67,11 @@ TLS_DefaultCertValidator`. Library order is in `Code/Objects/Build/ObjectsX.lst`
 7. **Fail closed.** Client: `ISC_REQ_MANUAL_CRED_VALIDATION`, so SChannel validates nothing;
    `ValidatePeer` requires a certificate, a validator and (with `bVerifyServerName`) a target name.
    Server with `bMutualAuth`: `ASC_REQ_MUTUAL_AUTH` (= 2; `20000h` would be ASC_REQ_INTEGRITY) and
-   `ValidateClient`. Never turn a validation error into success.
+   `ValidateClientEx` (server credentials with `SCH_CRED_NO_SYSTEM_MAPPER`: no Windows account
+   mapping). Never turn a validation error into success. The default validator accepts every
+   client certificate with clientAuth EKU from the trust stores; who may connect is decided by an
+   own validator (derive from `TLS_DefaultCertValidator`, `ACall` first, then the own policy; see
+   `TestClientValidator` in the TLS Test server).
 8. **Certificate contexts**: providers return a context the caller frees; SChannel keeps its own
    reference after `AcquireCredentialsHandle`, so `CertFreeCertificateContext` right after it.
 9. **Protocol callbacks** (`IsDataComplete?`, `ProcessData`, `OnHandshake*`, `OnError`) run inside
@@ -161,7 +165,8 @@ The script assembles (no lib, nothing in the repo is touched) every TLS/NetCom o
 Assembling proves syntax and macro expansion only. Behaviour needs a running client/server.
 Ready-made runtime tests are in **`scripts/nettest/`** (see its README): pipelined load with resets
 against the Core Test and TLS Test servers, shutdown under load, a garbage TLS record, truncation
-(FIN without close_notify, needs a `DEBUG(LOG)` build of the TLS Test server), and SRPS with
+(FIN without close_notify), TLS half-close / inactivity close_notify and mutual authentication
+with the example validator (all three need a `DEBUG(LOG)` build of the TLS Test server), and SRPS with
 bidirectional TLS clients, slow readers, shutdown and inactivity timeout, plus a deadlock check via
 Wait Chain Traversal. Use release builds (no `DEBUG(WND)`) and moderate load. Beyond that, test
 against `openssl s_server`/`s_client` or `curl -v --resolve host:port:127.0.0.1`, including SNI with
@@ -182,5 +187,12 @@ Server 2022 (Windows 10 SChannel does not negotiate TLS 1.3).
   TLS_TRUNCATED = peer FIN without close_notify (OnDisconnected `dResult`; during the handshake
   also OnHandshakeFailed/OnError). Many peers (e.g. .NET SslStream without ShutdownAsync) skip
   close_notify, so TLS_TRUNCATED is normal for them; it matters for protocols framed by the close.
+  `111111144` TLS_SHUTDOWN_FAILED = our close_notify could not be generated/queued
+  (`TLS_SChannelContext.Shutdown`), Disconnect fell back to a plain TCP shutdown.
+- Shutdown semantics (since O1/O19, 2026-11-29): after our close_notify (`NCC_TLS_SHUTDOWN_PENDING`)
+  the peer's data is still decrypted and delivered until its close_notify
+  (`TLS_Context.bCloseNotifyReceived`); after the peer's close_notify everything is ignored.
+  Never `Close(TRUE)` right after `Disconnect` on a TLS connection - the RST discards the queued
+  close_notify; `QueueDestroy` and let the answer or the TLS shutdown timeout finish it.
 - `SysSetup ..., DEBUG(LOG)` writes the Dbg output to `<SRC>.dbg` in the working directory, but
   only when the program exits; scripts can parse it (see `scripts/nettest/truncationtest.ps1`).

@@ -6,13 +6,35 @@
 ; Notes:      The TLS configuration is a snapshot built from the settings (TestNewTLSConfig).
 ;             Reconfigure replaces it for new connections; previous snapshots stay alive in the
 ;             Graveyard until the protocol is finalized, because running connections still
-;             reference their config and certificate provider.
+;             reference their config, certificate provider and certificate validator.
 ; ==================================================================================================
 
 
 SRVPROTDATA struc
-  pNextIOData   POINTER   ?
+  pNextIOData       POINTER   ?
+  dClientHashSize   DWORD     ?                         ;Set by TestClientValidator, 0 = none
+  ClientHash        BYTE      TT_SHA1_SIZE dup(?)       ;SHA-1 thumbprint of the client certificate
 SRVPROTDATA ends
+
+
+; --------------------------------------------------------------------------------------------------
+; Object:     TestClientValidator
+; Purpose:    Example of an own certificate validator for mutual authentication. It keeps the
+;             checks of TLS_DefaultCertValidator (chain, trust, validity, client authentication
+;             EKU) and admits only the client certificate configured in the INI file
+;             (ClientThumbprint, SHA-1 hex; empty = every valid client certificate). The
+;             thumbprint of the admitted certificate is stored in the protocol data of the
+;             connection (SRVPROTDATA), OnHandshakeComplete reports it.
+; Notes:      One instance per TLS config snapshot. Its data is set before the snapshot is used
+;             and never changed afterwards, so concurrent calls from worker threads are safe.
+
+Object TestClientValidator,, TLS_DefaultCertValidator
+  RedefineMethod    ValidateClientEx,   POINTER, POINTER, POINTER
+  StaticMethod      Setup,              POINTER         ;-> Thumbprint hex string
+
+  DefineVariable    dAllowedSize,       DWORD,    0     ;0 = any, TT_SHA1_SIZE = AllowedHash, -1 = none
+  DefineVariable    AllowedHash,        BYTE,     TT_SHA1_SIZE dup(0)
+ObjectEnd
 
 Object NetComTLSServerProtocol,, NetComProtocol
   RedefineMethod  Allocate,           $ObjPtr(NetComConnection)
@@ -31,6 +53,7 @@ Object NetComTLSServerProtocol,, NetComProtocol
 
   DefineVariable  pTLSConfig,         POINTER,   NULL    ;-> current TLS_Connection_Config
   DefineVariable  pCertProv,          POINTER,   NULL    ;-> current TestCertProv
+  DefineVariable  pValidator,         POINTER,   NULL    ;-> current TestClientValidator
   RedefineVariable  ListeningAddr,    {AF_INETX, DEFAULT_SERVER_LISTENING_PORT}
 
   Embed Graveyard, Collection                            ;Previous snapshots (destroyed in Done)
@@ -40,6 +63,90 @@ ObjectEnd
 ; ==================================================================================================
 
 if IMPLEMENT
+
+; ==================================================================================================
+;    TestClientValidator implementation
+; ==================================================================================================
+
+; --------------------------------------------------------------------------------------------------
+; Method:     TestClientValidator.Setup
+; Purpose:    Sets the allowed client certificate. Call it before the validator is used.
+; Arguments:  Arg1: -> SHA-1 thumbprint as hex string (blanks, ':' and '-' are ignored).
+;                   An empty string admits every valid client certificate.
+; Return:     eax = TRUE if the string is empty or valid. FALSE if it is invalid: then every
+;                   client certificate is rejected (fail closed).
+
+Method TestClientValidator.Setup, uses xsi, pText:POINTER
+  SetObject xsi
+  mov [xsi].dAllowedSize, 0
+  mov xax, pText
+  .if CHR ptr [xax] == 0
+    mov eax, TRUE
+    ExitMethod
+  .endif
+  invoke TestParseHexBytes, pText, addr [xsi].AllowedHash, TT_SHA1_SIZE
+  .if eax == TT_SHA1_SIZE
+    mov [xsi].dAllowedSize, eax
+    mov eax, TRUE
+  .else
+    mov [xsi].dAllowedSize, -1
+    xor eax, eax
+  .endif
+MethodEnd
+
+; --------------------------------------------------------------------------------------------------
+; Method:     TestClientValidator.ValidateClientEx
+; Purpose:    Validates the client certificate (mutual authentication):
+;               1. Default checks of TLS_DefaultCertValidator.
+;               2. SHA-1 thumbprint compared with the allowed one (if configured).
+;               3. Stores the thumbprint in the protocol data of the connection.
+; Arguments:  Arg1: -> CERT_CONTEXT of the client certificate (valid during the call only).
+;             Arg2: -> TLS_Context of the connection.
+;             Arg3: -> NetComConnection.
+; Return:     eax = S_OK, the HRESULT of the default checks or E_ACCESSDENIED (not allowed).
+
+Method TestClientValidator.ValidateClientEx, uses xbx xsi, pCertContext:POINTER, \
+                                                  pTLSContext:POINTER, pConnection:POINTER
+  local dHashSize:DWORD, Hash[TT_SHA1_SIZE]:BYTE
+
+  SetObject xsi
+  ;1. Chain, trust, validity and client authentication EKU
+  ACall xsi.ValidateClientEx, pCertContext, pTLSContext, pConnection
+  .if eax != S_OK
+    ExitMethod
+  .endif
+
+  ;2. Thumbprint check
+  mov dHashSize, TT_SHA1_SIZE
+  invoke CertGetCertificateContextProperty, pCertContext, CERT_SHA1_HASH_PROP_ID, \
+                                            addr Hash, addr dHashSize
+  .if eax == FALSE || dHashSize != TT_SHA1_SIZE
+    mov eax, SEC_E_CERT_UNKNOWN
+    ExitMethod
+  .endif
+  .if [xsi].dAllowedSize != 0
+    .if [xsi].dAllowedSize != TT_SHA1_SIZE              ;Invalid setting => reject everybody
+      mov eax, E_ACCESSDENIED
+      ExitMethod
+    .endif
+    invoke MemComp, addr Hash, addr [xsi].AllowedHash, TT_SHA1_SIZE
+    .if eax != 0
+      DbgWarning "TestClientValidator - client certificate not allowed", "&PROTOCOL_WND_NAME"
+      mov eax, E_ACCESSDENIED
+      ExitMethod
+    .endif
+  .endif
+
+  ;3. Client identity for the protocol (the connection's CritSect is held by the caller)
+  mov xbx, pConnection
+  mov xbx, [xbx].$Obj(NetComConnection).pData
+  .if xbx != NULL
+    invoke MemClone, addr [xbx].SRVPROTDATA.ClientHash, addr Hash, TT_SHA1_SIZE
+    mov [xbx].SRVPROTDATA.dClientHashSize, TT_SHA1_SIZE
+  .endif
+  mov eax, S_OK
+MethodEnd
+
 
 ; ==================================================================================================
 ;    NetComTLSServerProtocol implementation
@@ -76,6 +183,10 @@ Method NetComTLSServerProtocol.Done, uses xsi
     Destroy [xsi].pCertProv
     mov [xsi].pCertProv, NULL
   .endif
+  .if [xsi].pValidator != NULL
+    Destroy [xsi].pValidator
+    mov [xsi].pValidator, NULL
+  .endif
   OCall [xsi].Graveyard::Collection.Done
   ACall xsi.Done
 MethodEnd
@@ -84,15 +195,37 @@ MethodEnd
 ; Method:     NetComTLSServerProtocol.Reconfigure
 ; Purpose:    Creates a new TLS config snapshot from TestSettings. Connections admitted from now on
 ;             use it; the previous snapshot is moved into the Graveyard.
+;             Each snapshot gets its own TestClientValidator (used with mutual authentication).
+;             If the validator cannot be created, the snapshot is discarded: the default
+;             validator would admit more clients than configured.
 ; Arguments:  None.
 ; Return:     Nothing.
 
-Method NetComTLSServerProtocol.Reconfigure, uses xbx xsi
-  local pNewProv:POINTER
+Method NetComTLSServerProtocol.Reconfigure, uses xbx xdi xsi
+  local pNewProv:POINTER, pNewValidator:POINTER
 
   SetObject xsi
   invoke TestNewTLSConfig, xsi, addr pNewProv, NULL
   .if xax != NULL
+    mov xdi, xax
+    New TestClientValidator
+    .if xax == NULL
+      DbgWarning "NetComTLSServerProtocol.Reconfigure - validator creation failed", "&PROTOCOL_WND_NAME"
+      Destroy xdi
+      .if pNewProv != NULL
+        Destroy pNewProv
+      .endif
+      ExitMethod
+    .endif
+    mov pNewValidator, xax
+    OCall pNewValidator::TestClientValidator.Init, xsi
+    OCall pNewValidator::TestClientValidator.Setup, offset TestSettings.cClientThumbprint
+    .if eax == FALSE
+      DbgWarning "NetComTLSServerProtocol.Reconfigure - invalid ClientThumbprint, every client certificate is rejected", "&PROTOCOL_WND_NAME"
+    .endif
+    OCall xdi::TLS_Connection_Config.SetCertValidator, pNewValidator
+    mov xax, xdi
+
     mov xbx, [xsi].pTLSConfig
     mov [xsi].pTLSConfig, xax                           ;Atomic pointer switch
     .if xbx != NULL
@@ -100,6 +233,11 @@ Method NetComTLSServerProtocol.Reconfigure, uses xbx xsi
     .endif
     mov xbx, [xsi].pCertProv
     m2m [xsi].pCertProv, pNewProv, xax
+    .if xbx != NULL
+      OCall [xsi].Graveyard::Collection.Insert, xbx
+    .endif
+    mov xbx, [xsi].pValidator
+    m2m [xsi].pValidator, pNewValidator, xax
     .if xbx != NULL
       OCall [xsi].Graveyard::Collection.Insert, xbx
     .endif
@@ -127,6 +265,7 @@ Method NetComTLSServerProtocol.Allocate, uses xbx xsi, pConnection:$ObjPtr(NetCo
   .endif
   mov [xbx].$Obj(NetComConnection).pData, xax
   m2z [xax].SRVPROTDATA.pNextIOData
+  mov [xax].SRVPROTDATA.dClientHashSize, 0
 
   ; Create a new TLS_SChannelContext for this connection. Without it the connection would run in
   ; plaintext, so a failure must fail the connection (fail closed). Release is not called then.
@@ -201,6 +340,8 @@ Method NetComTLSServerProtocol.OnDisconnected, uses xbx xsi, pConnection:$ObjPtr
                                                     dDirection:DWORD, dResult:DWORD
   SetObject xsi
   DbgHex dResult, "NetComTLSServerProtocol.OnDisconnected", "&PROTOCOL_WND_NAME"
+  DbgDec dDirection, "NetComTLSServerProtocol.OnDisconnected", "&PROTOCOL_WND_NAME"
+  DbgDec TestStats.dMessages, "NetComTLSServerProtocol.OnDisconnected", "&PROTOCOL_WND_NAME"
   .if dResult == TLS_TRUNCATED
     lock inc TestStats.dTruncated
   .endif
@@ -225,13 +366,22 @@ MethodEnd
 
 ; --------------------------------------------------------------------------------------------------
 ; Method:     NetComTLSServerProtocol.OnHandshakeComplete
-; Purpose:    TLS handshake completed successfully.
+; Purpose:    TLS handshake completed successfully. With mutual authentication, the thumbprint of
+;             the client certificate that TestClientValidator stored is reported.
 ; Arguments:  Arg1: -> NetComConnection.
 ; Return:     Nothing.
 
-Method NetComTLSServerProtocol.OnHandshakeComplete,, pConnection:$ObjPtr(NetComConnection)
+Method NetComTLSServerProtocol.OnHandshakeComplete, uses xbx, pConnection:$ObjPtr(NetComConnection)
   lock inc TestStats.dHandshakeOK
   DbgText "NetComTLSServerProtocol.OnHandshakeComplete - TLS session established!", "&PROTOCOL_WND_NAME"
+  mov xbx, pConnection
+  mov xbx, [xbx].$Obj(NetComConnection).pData
+  .if xbx != NULL
+    .if [xbx].SRVPROTDATA.dClientHashSize != 0
+      lea xbx, [xbx].SRVPROTDATA.ClientHash
+      DbgMem xbx, TT_SHA1_SIZE, DBG_MEM_H8, "Client certificate", "&PROTOCOL_WND_NAME"
+    .endif
+  .endif
 MethodEnd
 
 ; --------------------------------------------------------------------------------------------------

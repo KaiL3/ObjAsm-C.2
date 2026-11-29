@@ -1,9 +1,18 @@
 ; ==================================================================================================
 ; Title:      NetComConnection.inc
 ; Author:     G. Friedrich
-; Version:    C.1.4
+; Version:    C.1.5
 ; Purpose:    ObjAsm support of NetComConnection objects.
-; Notes:      Version C.1.4, November 2026
+; Notes:      Version C.1.5, November 2026
+;               - TLS half-close: after our close_notify, received records are still decrypted
+;                 and delivered until the peer's close_notify (TLS_Context.bCloseNotifyReceived),
+;                 data after the peer's close_notify is ignored. A FIN without the peer's
+;                 close_notify after ours is reported as TLS_TRUNCATED too.
+;               - Disconnect: if TLS_Context.Shutdown fails, the TCP shutdown follows at once and
+;                 OnDisconnected reports the TLS error (before: no shutdown until a timeout).
+;               - QueueSendRaw no longer stops at NCC_SND_PAUSED, SSPI tokens must not be
+;                 dropped; QueueSend checks the pause for application data.
+;             Version C.1.4, November 2026
 ;               - OnReceived: a FIN without close_notify on a TLS connection is reported as
 ;                 TLS_TRUNCATED (OnDisconnected dResult); during the initial handshake also as a
 ;                 failed handshake (OnHandshakeFailed, OnError), and the connection is closed.
@@ -249,10 +258,16 @@ Method NetComConnection.Disconnect, uses xsi, dDirection:DWORD
       OCall [xsi].pTLSContext::TLS_Context.GetState
       .if eax == TLS_STATE_DATA
         OCall [xsi].pTLSContext::TLS_Context.Shutdown, xsi
-        BitSet [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
-        invoke GetSystemTimeAsFileTime, addr [xsi].LastTime
-        ; Kein TCP shutdown hier  warten auf Peer-Antwort oder Timeout
-        jmp @@Exit
+        .if eax == OBJ_OK
+          BitSet [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
+          invoke GetSystemTimeAsFileTime, addr [xsi].LastTime
+          ;No TCP shutdown yet: received data is still delivered until the peer's close_notify
+          ;(half-close), then OnReceivedTLS shuts down; the supervisor aborts after a timeout.
+          jmp @@Exit
+        .endif
+        ;No close_notify could be sent: TCP shutdown below (the peer sees a FIN without
+        ;close_notify), OnDisconnected reports the TLS error
+        mov dRetValue, eax
       .endif
     .endif
 
@@ -803,14 +818,17 @@ Method NetComConnection.OnReceived, uses xbx xdi xsi, pIOJob:PIOJOB
     OCall [xbx].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, pIOJob
 
     ;We sent close_notify (Disconnect) and the peer answered with a FIN instead of its own
-    ;close_notify. Not reported as truncation: we initiated the close, and data received after
-    ;our close_notify is discarded anyway (TLS_STATE_SHUTDOWN).
+    ;close_notify: data it sent after our close_notify (half-close) can be missing, so this is
+    ;TLS_TRUNCATED too. A peer close_notify would have completed the shutdown in OnReceivedTLS.
     .ifBitSet [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
       BitClr [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
+      .ifBitClr [xsi].dFlags, NCC_CLOSED
+        invoke shutdown, [xsi].hSocket, SD_SEND         ;Our close_notify is out, FIN follows
+      .endif
       BitSet [xsi].dFlags, NCC_SHUTDOWN_SND_LOCAL
       .ifBitClr [xsi].dFlags, NCC_DISCONNECT_POSTED
         BitSet [xsi].dFlags, NCC_DISCONNECT_POSTED
-        mov [xsi].dDisconnectError, NO_ERROR
+        mov [xsi].dDisconnectError, TLS_TRUNCATED
         mov [xsi].dDisconnectDirection, SD_SEND          ;We initiated it
         mov xcx, [xsi].pOwner                           ;xcx -> NetComConnectionPool
         mov xax, [xcx].$Obj(NetComConnectionPool).pOwner ;xax -> NetComEngine
@@ -1316,7 +1334,14 @@ Method NetComConnection.QueueSend, uses xbx xdi xsi, pData:POINTER, dSize:DWORD
   .endif
 
   ; --- Non-TLS ---
-  OCall xsi.QueueSendRaw, pData, dSize
+  invoke EnterCriticalSection, [xsi].pCritSect
+  mov dResult, 0
+  .ifBitClr [xsi].dFlags, NCC_SND_PAUSED                ;Backpressure check
+    OCall xsi.QueueSendRaw, pData, dSize
+    mov dResult, eax
+  .endif
+  invoke LeaveCriticalSection, [xsi].pCritSect
+  mov eax, dResult
 MethodEnd
 
 ; --------------------------------------------------------------------------------------------------
@@ -1324,6 +1349,7 @@ MethodEnd
 ; Purpose:    Copy the information pointed to by pData to the send buffers and queue a
 ;             Send operation on each one, WITHOUT any TLS processing.
 ;             Used for non-TLS connections and by TLS_Context for handshake/shutdown tokens.
+;             Stops only after Close (NCC_CLOSED); NCC_SND_PAUSED is checked by QueueSend.
 ; Arguments:  Arg1: -> Data buffer.
 ;             Arg2: Data size in BYTEs.
 ; Return:     eax = Number of queued BYTEs.
@@ -1342,8 +1368,9 @@ Method NetComConnection.QueueSendRaw, uses xbx xdi xsi, pData:POINTER, dSize:DWO
   ;lets OnError (immediate send failure) run serialized with the workers (recursive CritSect)
   invoke EnterCriticalSection, [xsi].pCritSect
   .while edi != 0
-    ;Check if we are allowed to send
-    .ifBitSet [xsi].dFlags, NCC_SND_PAUSED or NCC_CLOSED
+    ;Nothing is sent after Close. NCC_SND_PAUSED is checked by QueueSend for application data
+    ;only: SSPI tokens (handshake, close_notify) must never be dropped.
+    .ifBitSet [xsi].dFlags, NCC_CLOSED
       .break
     .endif
 
@@ -1429,7 +1456,7 @@ MethodEnd
 ; Note:       Called only when pTLSContext != NULL. CritSect is entered/left internally.
 
 Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
-  local pPlaintext:POINTER, dPlaintextSize:DWORD
+  local pPlaintext:POINTER, dPlaintextSize:DWORD, dShutdownDir:DWORD
   local pTLSCtx:POINTER, pFreeJob:PIOJOB
   local dCopied:DWORD, dChunk:DWORD, dBefore:DWORD, bFirstPass:DWORD, dDeliverResult:DWORD
 
@@ -1508,27 +1535,16 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
 
   .if eax == TLS_STATE_SHUTDOWN
     ; --- TLS Shutdown in progress ---
-    ; Peer's close_notify response received (or we responded to peer's close_notify).
     ; ISC/ASC cannot process shutdown records - do NOT call ProcessHandshakeData.
-    ; Just clear the reassembly buffer and complete the TCP-level disconnect.
+    ; We sent close_notify and wait for the peer's: until then the peer may still send
+    ; application data (half-close, RFC 8446 6.1). Keep decrypting; the decrypt loop completes
+    ; the shutdown when the peer's close_notify arrives (TLS_Context.bCloseNotifyReceived).
+    .ifBitSet [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
+      jmp @@DecryptLoop
+    .endif
+    ; The peer's close_notify was processed already: data received after it is ignored
     mov xbx, pTLSCtx
     mov [xbx].$Obj(TLS_Context).dReassemblyUsed, 0
-
-    ; If WE initiated the TLS Shutdown, complete the TCP-level disconnect
-    .ifBitSet [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
-      BitClr [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
-      invoke shutdown, [xsi].hSocket, SD_SEND
-      BitSet [xsi].dFlags, NCC_SHUTDOWN_SND_LOCAL
-      .ifBitClr [xsi].dFlags, NCC_DISCONNECT_POSTED
-        BitSet [xsi].dFlags, NCC_DISCONNECT_POSTED
-        mov [xsi].dDisconnectError, NO_ERROR
-        mov [xsi].dDisconnectDirection, SD_SEND
-        mov xcx, [xsi].pOwner
-        mov xax, [xcx].$Obj(NetComConnectionPool).pOwner
-        invoke PostQueuedCompletionStatus, [xax].$Obj(NetComEngine).hIOCP, \
-               0, COMPLETION_KEY_DISCONNECTED, xsi
-      .endif
-    .endif
     jmp @@Done
 
   .elseif eax == TLS_STATE_HANDSHAKE
@@ -1650,17 +1666,35 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
     jmp @@Cycle                                         ;Incomplete record - need more data
 
   .elseif eax == TLS_STATE_SHUTDOWN
-    ; Peer sent close_notify - respond unless peer already sent FIN (half-close)
-    .ifBitClr [xsi].dFlags, NCC_SHUTDOWN_SND_REMOTE
-      ; Peer socket still open - send our own close_notify (RFC 8446)
-      OCall pTLSCtx::TLS_Context.Shutdown, xsi
+    mov dShutdownDir, SD_RECEIVE
+    .ifBitSet [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
+      ; We initiated the shutdown (half-close)
+      mov xbx, pTLSCtx
+      .if [xbx].$Obj(TLS_Context).bCloseNotifyReceived == FALSE
+        ; Application data before the peer's close_notify: go on like in TLS_STATE_DATA
+        mov eax, [xbx].$Obj(TLS_Context).dReassemblyUsed
+        .if eax != 0 && eax != dBefore
+          jmp @@DecryptLoop                             ;More records in the buffer
+        .endif
+        jmp @@Cycle                                     ;Need more data
+      .endif
+      ; The peer answered with its close_notify: complete the TCP-level disconnect
+      BitClr [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
+      mov [xbx].$Obj(TLS_Context).dReassemblyUsed, 0   ;Data after it is ignored
+      mov dShutdownDir, SD_SEND                         ;We initiated it
+    .else
+      ; Peer sent close_notify - respond unless peer already sent FIN (half-close)
+      .ifBitClr [xsi].dFlags, NCC_SHUTDOWN_SND_REMOTE
+        ; Peer socket still open - send our own close_notify (RFC 8446)
+        OCall pTLSCtx::TLS_Context.Shutdown, xsi
+      .endif
     .endif
     invoke shutdown, [xsi].hSocket, SD_SEND
     BitSet [xsi].dFlags, NCC_SHUTDOWN_SND_LOCAL
     .ifBitClr [xsi].dFlags, NCC_DISCONNECT_POSTED
       BitSet [xsi].dFlags, NCC_DISCONNECT_POSTED
       mov [xsi].dDisconnectError, NO_ERROR
-      mov [xsi].dDisconnectDirection, SD_RECEIVE
+      m2m [xsi].dDisconnectDirection, dShutdownDir, eax
       mov xcx, [xsi].pOwner
       mov xax, [xcx].$Obj(NetComConnectionPool).pOwner
       invoke PostQueuedCompletionStatus, [xax].$Obj(NetComEngine).hIOCP, \

@@ -1,8 +1,12 @@
 ; ==================================================================================================
 ; Title:      NetComSupervisor.inc
 ; Author:     G. Friedrich
-; Version:    C.1.2
+; Version:    C.1.3
 ; Purpose:    ObjAsm support of NetComSupervisor objects.
+;             Version C.1.3, November 2026
+;               - Inactivity timeout: a TLS connection whose close_notify was just queued is not
+;                 closed abortively at once (the RST discarded the close_notify); it is destroyed
+;                 after the peer's answer, or the TLS shutdown timeout aborts it.
 ;             Version C.1.2, November 2026
 ;               - Destruction is decided by NetComConnection.ReadyToDestroy? under the connection
 ;                 CritSect (re-check after TryEnter; a connection not closed yet is closed first).
@@ -264,7 +268,12 @@ Method NetComSupervisor.WorkerJob, uses xbx xdi xsi
 ;              DbgConnection xbx, "Connection Timeout"
               OCall xbx::NetComConnection.Disconnect, SD_SEND
               OCall xbx::NetComConnection.QueueDestroy
-              OCall xbx::NetComConnection.Close, TRUE
+              ;A TLS close_notify was queued: an immediate abortive close would discard it. The
+              ;connection is destroyed after the peer's answer, or the TLS shutdown timeout
+              ;aborts it.
+              .ifBitClr [xbx].$Obj(NetComConnection).dFlags, NCC_TLS_SHUTDOWN_PENDING
+                OCall xbx::NetComConnection.Close, TRUE
+              .endif
             .endif
           .endif
         .endif
