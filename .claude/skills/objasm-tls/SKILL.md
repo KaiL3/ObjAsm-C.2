@@ -17,7 +17,7 @@ receive/send code - most past bugs were ordering, buffer-ownership or state-tran
 |---|---|
 | `TLS_Context.inc` | Abstract base (Primer): state constants `TLS_STATE_*`, search constants, TLS error codes (`AddErrMsg`, base 111111130), `SP_PROT_*` fallbacks, config setters, shared reassembly-buffer fields |
 | `TLS_SChannelContext.inc/.asm` | SChannel implementation: credentials, ISC/ASC handshake, Encrypt/Decrypt, shutdown, peer validation, buffers |
-| `TLS_Connection_Config.inc` | Shareable config container (target name, protocols, cipher ALG_IDs, validator, providers, verify-name, mutual auth). Included by `NetCom.inc` |
+| `TLS_Connection_Config.inc` | Shareable config container (target name, protocols, cipher ALG_IDs, validator, providers, verify-name, mutual auth). Own library; `NetCom.inc` includes only its definition (`VirtualObjects`) unless it was loaded before NetCom |
 | `TLS_CertValidator.inc` | Abstract validator (extension point for own policies): `Validate(pCert, pszServerNameA)`, `ValidateClient(pCert)`; `ValidateEx(pCert, pszServerNameA, pTLSContext, pConnection)` / `ValidateClientEx(pCert, pTLSContext, pConnection)` are what `ValidatePeer` calls, their base implementations forward to the short ones. Rules for own validators in the object header |
 | `TLS_DefaultCertValidator.inc` | CertGetCertificateChain + CERT_CHAIN_POLICY_SSL, EKU check, hostname check, fail closed, **no revocation check** |
 | `TLS_CertProvider.inc` | Shared store lookup `FindCert` (subject / thumbprint / serial; verifies private key) |
@@ -120,7 +120,12 @@ NetCom does **not** create or free TLS contexts. In the protocol object:
   window throttles the peer), peer FIN/RST is seen only after resume, the supervisor applies
   `dRcvPauseTimeout` instead of the inactivity timeout; `Disconnect` lifts the pause.
 - Link `Secur32.lib`, `Crypt32.lib`, `schannel.lib` (SslGetServerIdentity); include
-  `WinSock2.inc`, `wincrypt.inc`, `sspi.inc`/`schannel.inc`. Object order: see `TLS_SChannelContext.asm`.
+  `WinSock2.inc`, `wincrypt.inc`, `sspi.inc`/`schannel.inc`.
+- Object order: `TLS_Context, TLS_Connection_Config, TLS_CertValidator` **before** `NetCom`, then
+  `TLS_CertProvider`, the providers, `TLS_DefaultCertValidator`, `TLS_SChannelContext` (MakeObjects and
+  LoadObjects alike, see the TLS Test programs). NetCom itself includes `TLS_Context` and
+  `TLS_Connection_Config` only as definitions (O38), so NetCom without TLS links no TLS code; loading
+  them after NetCom stops with `TLS_Context Error: load ... before NetCom`.
 
 ## Reviewing or changing TLS code
 

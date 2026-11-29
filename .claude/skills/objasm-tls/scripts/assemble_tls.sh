@@ -6,7 +6,7 @@ set -u
 OUT="${1:?output directory required}"
 RF="${2:-$(cd "$(dirname "$0")/../../../.." && pwd)}"          # repo root (forward slashes)
 R="$(cygpath -w "$RF" 2>/dev/null || echo "$RF")"               # Windows form for OBJASM_PATH
-OBJECTS="NetCom TLS_CertValidator TLS_CertProvider TLS_ClientCertProvider TLS_ServerCertProvider \
+OBJECTS="NetCom TLS_CertValidator TLS_Connection_Config TLS_CertProvider TLS_ClientCertProvider TLS_ServerCertProvider \
 TLS_Context TLS_DefaultCertValidator TLS_DefaultClientCertProvider TLS_DefaultServerCertProvider \
 TLS_SChannelContext"
 FAIL=0
