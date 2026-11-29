@@ -585,7 +585,7 @@ Guards (in dieser Reihenfolge):
 
 1. **NCC_CLOSED**: Socket ist geschlossen → IOJob freigeben, Error unterdrücken
 2. **NCC_SHUTDOWN_SND_LOCAL + pTLSContext**: TLS-Shutdown aktiv → IOJob freigeben,
-   WSAEESHUTDOWN (10058) / WSAECONNRESET unterdrücken. Der Shutdown kann nicht mehr
+   WSAESHUTDOWN (10058) / WSAECONNRESET unterdrücken. Der Shutdown kann nicht mehr
    abgeschlossen werden → QueueDestroy + Close(TRUE) ohne Meldung an das Protokoll
 3. **Kein Guard**: Error an `NetComProtocol.OnError` weiterleiten, danach
    `HandleProtocolCmd` mit dem Rückgabewert
@@ -806,7 +806,7 @@ statt Zeiger + ID) ist als Verbesserung vorgemerkt.
 == Zusammenspiel mit TLS
 
 Die TLS-Integration ist in einer separaten Dokumentation beschrieben:
-`Help/NetCom/TLS-Architecture.adoc`
+`Help/NetCom/DE/TLS-Architecture.adoc`
 
 Relevante Berührungspunkte:
 
@@ -826,8 +826,9 @@ Relevante Berührungspunkte:
 
 == Verwandte Dokumentation
 
-* `Help/NetCom/TLS-Architecture.adoc` — TLS-Schicht im Detail
-* `Help/NetCom/TLS-Schema-DE.adoc` — Entwickler-Schema (Events, Konfiguration, Threading)
-* `Help/NetCom/API-EN.adoc` / `API-DE.adoc` — API-Referenz
+* `Help/NetCom/DE/TLS-Architecture.adoc` — TLS-Schicht im Detail
+* `Help/NetCom/DE/TLS-Schema.adoc` — Entwickler-Schema (Events, Konfiguration, Threading)
+* `Help/NetCom/DE/API.adoc` — API-Referenz
+* `Help/NetCom/EN/` — englische Fassung aller Dokumente
 * `.claude/skills/objasm-tls/references/known-issues.md` — Review-Log (Findings O1–O37, Status)
 * `.claude/skills/objasm-tls/scripts/nettest/` — Laufzeittests (Last, Shutdown, SRPS, Truncation)

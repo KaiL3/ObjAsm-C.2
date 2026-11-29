@@ -32,7 +32,7 @@ unified API. Encryption is largely transparent to the application developer.
   and destroys finished connections
 
 The internal flows (worker, receive, send, destruction, supervisor) are shown in
-`NetCom-Architecture.adoc`, chapter "Ablaufdiagramme" (flow diagrams).
+`Help/NetCom/EN/NetCom-Architecture.adoc`, chapter "Flow Diagrams".
 
 == Callback Model (Protocol Object)
 
@@ -698,7 +698,8 @@ a supervisor.
 
 == Related Documentation
 
-* `Help/NetCom/NetCom-Architecture.adoc` — IOCP engine internals, flow diagrams, flags,
-  lifecycle, locking rules (German)
-* `Help/NetCom/TLS-Architecture.adoc` — TLS layer details, chains, shutdown, SNI
-* `Help/NetCom/TLS-Schema-DE.adoc` — Developer schema (events, configuration, threading)
+* `Help/NetCom/EN/NetCom-Architecture.adoc` — IOCP engine internals, flow diagrams, flags,
+  lifecycle, locking rules
+* `Help/NetCom/EN/TLS-Architecture.adoc` — TLS layer details, chains, shutdown, SNI
+* `Help/NetCom/EN/TLS-Schema.adoc` — Developer schema (events, configuration, threading)
+* `Help/NetCom/DE/` — German version of all documents

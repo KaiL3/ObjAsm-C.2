@@ -355,7 +355,7 @@ WSARecv Completion → OnReceived → OnReceivedTLS
 == Error-Suppression bei TLS Shutdown
 
 `NetComConnection.OnError` enthält einen Guard der IOCP-Errors nach einem TLS-Shutdown
-unterdrückt. Typisch: WSAEESHUTDOWN (10058) oder WSAECONNRESET (10054) auf pending
+unterdrückt. Typisch: WSAESHUTDOWN (10058) oder WSAECONNRESET (10054) auf pending
 WSARecv-IOJobs nachdem `shutdown(SD_SEND)` aufgerufen wurde.
 
 Guard-Bedingung:

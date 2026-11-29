@@ -569,7 +569,7 @@ NOTE: Die Werte der `TLS_xxx`- und `NCCN_xxx`-Codes entstehen per `AddErrMsg` fo
 | Socket bereits geschlossen – IOJobs verwaist, Error irrelevant
 
 | `NCC_SHUTDOWN_SND_LOCAL` + TLS
-| Nach TLS-Shutdown erwartete Errors (WSAEESHUTDOWN 10058, WSAECONNRESET). Die Verbindung
+| Nach TLS-Shutdown erwartete Errors (WSAESHUTDOWN 10058, WSAECONNRESET). Die Verbindung
   wird dabei abortiv abgebaut (`QueueDestroy` + `Close(TRUE)`), weil der Shutdown nicht mehr
   abgeschlossen werden kann.
 |===

@@ -695,7 +695,8 @@ TLS-Verbindung, deren Peer nie auf close_notify antwortet, schließt der `NetCom
 
 == Verwandte Dokumentation
 
-* `Help/NetCom/NetCom-Architecture.adoc` — IOCP-Engine Interna, Ablaufdiagramme, Flags,
+* `Help/NetCom/DE/NetCom-Architecture.adoc` — IOCP-Engine Interna, Ablaufdiagramme, Flags,
   Lifecycle, Sperr-Regeln
-* `Help/NetCom/TLS-Architecture.adoc` — TLS-Schicht Details, Chains, Shutdown, SNI
-* `Help/NetCom/TLS-Schema-DE.adoc` — Entwickler-Schema (Events, Konfiguration, Threading)
+* `Help/NetCom/DE/TLS-Architecture.adoc` — TLS-Schicht Details, Chains, Shutdown, SNI
+* `Help/NetCom/DE/TLS-Schema.adoc` — Entwickler-Schema (Events, Konfiguration, Threading)
+* `Help/NetCom/EN/` — englische Fassung aller Dokumente
