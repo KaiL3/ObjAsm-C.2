@@ -834,8 +834,8 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
     .break .if xCompletionKey == COMPLETION_KEY_KILL_WORKER
 
     ; ??????????????????????????????????????????????????????????????????????????
-    ; Synthetische Completions — CritSect-geschützt mit Re-Post bei Contention
-    ; pIOJob enthält hier den Connection-Pointer (kein echtes OVERLAPPED!)
+    ; Synthetic completions - protected by the CritSect, re-posted on contention
+    ; pIOJob holds the connection pointer here (no real OVERLAPPED!)
     ; ??????????????????????????????????????????????????????????????????????????
     .if xCompletionKey == COMPLETION_KEY_DISCONNECTED
       mov xdi, pIOJob                                    ;xdi -> NetComConnection
@@ -851,7 +851,7 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
         lock or [xdi].$Obj(NetComConnection).dFlags, NCC_DISCONNECTED_DELIVERED
         OCall xsi.LeaveConnection, xdi                  ;Destroys it if ready (no supervisor)
       .else
-        ; CritSect belegt — Re-Post ans Ende der IOCP-Queue
+        ; CritSect busy - re-post to the end of the IOCP queue
         invoke PostQueuedCompletionStatus, [xsi].hIOCP, \
                0, COMPLETION_KEY_DISCONNECTED, xdi
       .endif
@@ -877,7 +877,7 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
         lock or [xdi].$Obj(NetComConnection).dFlags, NCC_CLOSED_DELIVERED
         OCall xsi.LeaveConnection, xdi                  ;Destroys it if ready (no supervisor)
       .else
-        ; CritSect belegt — Re-Post
+        ; CritSect busy - re-post
         invoke PostQueuedCompletionStatus, [xsi].hIOCP, \
                0, COMPLETION_KEY_CLOSED, xdi
       .endif

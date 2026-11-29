@@ -1,13 +1,15 @@
 ; ==================================================================================================
 ; Title:      TLS_Context.inc
 ; Author:     Kai Liebenau
-; Version:    C.2.3
+; Version:    C.2.4
 ; Purpose:    ObjAsm TLS/SSL encryption support for the NetCom framework.
 ;             Defines TLS state constants, search type constants, error codes, and the abstract
 ;             TLS_Context base class used by NetComConnection for polymorphic TLS operations.
 ; Links:      - https://learn.microsoft.com/en-us/windows/win32/secauthn/schannel
 ;             - https://learn.microsoft.com/en-us/windows/win32/secauthn/creating-an-schannel-security-context
 ; Notes:      This file requires the NetCom framework objects to be loaded.
+;             Version C.2.4
+;               - Error messages translated to English.
 ;             Version C.2.3
 ;               - bCloseNotifyReceived (set by Decrypt on the peer's close_notify, TLS half-close),
 ;                 new error code TLS_SHUTDOWN_FAILED.
@@ -46,18 +48,18 @@ TLS_SEARCH_BY_THUMBPRINT    equ   3         ;Search certificate by thumbprint (S
 ; ==================================================================================================
 
 ERROR_BASE = 111111130
-AddErrMsg TLS_CREDENTIAL_ERROR,           "TLS Credential-Initialisierung fehlgeschlagen"
-AddErrMsg TLS_HANDSHAKE_FAILED,           "TLS-Handshake fehlgeschlagen"
-AddErrMsg TLS_ENCRYPT_ERROR,              "TLS-Verschluesselung fehlgeschlagen"
-AddErrMsg TLS_DECRYPT_ERROR,              "TLS-Entschluesselung fehlgeschlagen"
-AddErrMsg TLS_CERTIFICATE_INVALID,        "TLS-Zertifikat ungueltig"
-AddErrMsg TLS_CLIENT_CERT_REQUIRED,       "Client-Zertifikat vom Server angefordert, kein Provider gesetzt"
-AddErrMsg TLS_CLIENT_CERT_NOT_PROVIDED,   "Client-Zertifikats-Provider lieferte kein Zertifikat"
-AddErrMsg TLS_SERVER_CERT_REQUIRED,       "Server-Zertifikats-Provider nicht gesetzt"
-AddErrMsg TLS_SERVER_CERT_NOT_PROVIDED,   "Server-Zertifikats-Provider lieferte kein Zertifikat"
-AddErrMsg TLS_SERVER_CERT_NO_PRIVATE_KEY, "Server-Zertifikat ohne privaten Schluessel"
-AddErrMsg TLS_BUFFER_ALLOC_FAILED,        "TLS-Puffer-Allokation fehlgeschlagen"
-AddErrMsg TLS_CONFIG_DURING_HANDSHAKE,    "TLS-Konfigurationsaenderung waehrend aktivem Handshake nicht erlaubt"
+AddErrMsg TLS_CREDENTIAL_ERROR,           "TLS credential initialization failed"
+AddErrMsg TLS_HANDSHAKE_FAILED,           "TLS handshake failed"
+AddErrMsg TLS_ENCRYPT_ERROR,              "TLS encryption failed"
+AddErrMsg TLS_DECRYPT_ERROR,              "TLS decryption failed"
+AddErrMsg TLS_CERTIFICATE_INVALID,        "TLS certificate invalid"
+AddErrMsg TLS_CLIENT_CERT_REQUIRED,       "Client certificate requested by the server, no provider set"
+AddErrMsg TLS_CLIENT_CERT_NOT_PROVIDED,   "Client certificate provider returned no certificate"
+AddErrMsg TLS_SERVER_CERT_REQUIRED,       "Server certificate provider not set"
+AddErrMsg TLS_SERVER_CERT_NOT_PROVIDED,   "Server certificate provider returned no certificate"
+AddErrMsg TLS_SERVER_CERT_NO_PRIVATE_KEY, "Server certificate without private key"
+AddErrMsg TLS_BUFFER_ALLOC_FAILED,        "TLS buffer allocation failed"
+AddErrMsg TLS_CONFIG_DURING_HANDSHAKE,    "TLS configuration change not allowed during an active handshake"
 AddErrMsg TLS_HANDSHAKE_TIMEOUT,          "TLS handshake timeout"
 AddErrMsg TLS_TRUNCATED,                  "TLS connection ended by the peer without close_notify"
 AddErrMsg TLS_SHUTDOWN_FAILED,            "TLS shutdown failed, no close_notify sent"

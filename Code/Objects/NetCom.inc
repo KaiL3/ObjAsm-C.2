@@ -171,10 +171,10 @@ NCC_BOUND                   equ   BIT11
 NCC_DONE                    equ   BIT12
 
 ;TLS Shutdown lifecycle
-NCC_TLS_SHUTDOWN_PENDING    equ   BIT13     ;TLS close_notify gesendet, warte auf Peer
-NCC_DISCONNECT_POSTED       equ   BIT14     ;COMPLETION_KEY_DISCONNECTED wurde an IOCP gepostet
-NCC_DISCONNECTED_DELIVERED  equ   BIT15     ;OnDisconnected wurde an Protocol geliefert
-NCC_CLOSED_DELIVERED        equ   BIT16     ;OnClosed wurde an Protocol geliefert
+NCC_TLS_SHUTDOWN_PENDING    equ   BIT13     ;TLS close_notify sent, waiting for the peer
+NCC_DISCONNECT_POSTED       equ   BIT14     ;COMPLETION_KEY_DISCONNECTED posted to the IOCP
+NCC_DISCONNECTED_DELIVERED  equ   BIT15     ;OnDisconnected delivered to the protocol
+NCC_CLOSED_DELIVERED        equ   BIT16     ;OnClosed delivered to the protocol
 
 ;Backpressure control
 NCC_RCV_PAUSED              equ   BIT24
@@ -521,8 +521,8 @@ Object NetComConnection, NetComConnectionID, Primer
   DefineVariable  PlaintextChain,     SDLL_SENTINEL,    {NULL, NULL}  ;Decrypted data chain (TLS only)
   DefineVariable  PendingSendChain,   SDLL_SENTINEL,    {NULL, NULL}  ;Plaintext held back until the TLS handshake is complete
   DefineVariable  pData,              POINTER,          NULL  ;-> Data managed by the protocol
-  DefineVariable  dDisconnectError,   DWORD,            0     ;Error-Code fr async OnDisconnected
-  DefineVariable  dDisconnectDirection, DWORD,          0     ;Direction fr async OnDisconnected (SD_xxx)
+  DefineVariable  dDisconnectError,   DWORD,            0     ;Error code for the async OnDisconnected
+  DefineVariable  dDisconnectDirection, DWORD,          0     ;Direction for the async OnDisconnected (SD_xxx)
   DefineVariable  CritSect,           CRITICAL_SECTION, {}  ;Own CritSect (Init/Done only)
   DefineVariable  pCritSect,          POINTER,          NULL  ;-> CritSect in use: own or lock owner's
   DefineVariable  pLockOwner,         POINTER,          NULL  ;Partner: connection owning the CritSect

@@ -45,7 +45,7 @@
 ;                 ACall xsi.ValidateEx / ValidateClientEx first.
 ;               - Never call an Ex method from Validate / ValidateClient (endless recursion with
 ;                 the base implementations).
-; Notes:      This is a pure abstract class – Validate must be overridden by derived classes.
+; Notes:      This is a pure abstract class - Validate must be overridden by derived classes.
 
 Object TLS_CertValidator, TLS_CertValidatorID, Primer
   VirtualAbstract   Validate,         POINTER, POINTER ; pCertContext, pszServerName (ANSI or NULL) -> HRESULT in eax

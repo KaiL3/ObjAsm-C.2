@@ -199,11 +199,11 @@ Method NetComConnection.Close, uses xsi, dAbortive:DWORD
     ; TLS Shutdown Pending abbrechen
     BitClr [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
 
-    ; OnDisconnected posten falls noch nicht geschehen
+    ; Post OnDisconnected if not done yet
     .ifBitClr [xsi].dFlags, NCC_DISCONNECT_POSTED
       BitSet [xsi].dFlags, NCC_DISCONNECT_POSTED
       mov [xsi].dDisconnectError, NO_ERROR
-      mov [xsi].dDisconnectDirection, SD_BOTH            ;Close = beide Richtungen
+      mov [xsi].dDisconnectDirection, SD_BOTH            ;Close = both directions
       mov xcx, [xsi].pOwner                             ;xcx -> NetComConnectionPool
       mov xax, [xcx].$Obj(NetComConnectionPool).pOwner  ;xax -> NetComEngine
       invoke PostQueuedCompletionStatus, [xax].$Obj(NetComEngine).hIOCP, \
@@ -221,7 +221,7 @@ Method NetComConnection.Close, uses xsi, dAbortive:DWORD
     invoke closesocket, [xsi].hSocket
     mov [xsi].hSocket, INVALID_SOCKET
 
-    ; OnClosed asynchron posten (FIFO-Reihenfolge: nach DISCONNECTED)
+    ; Post OnClosed asynchronously (FIFO order: after DISCONNECTED)
     mov xcx, [xsi].pOwner                             ;xcx -> NetComConnectionPool
     mov xax, [xcx].$Obj(NetComConnectionPool).pOwner  ;xax -> NetComEngine
     invoke PostQueuedCompletionStatus, [xax].$Obj(NetComEngine).hIOCP, \
@@ -271,7 +271,7 @@ Method NetComConnection.Disconnect, uses xsi, dDirection:DWORD
       .endif
     .endif
 
-    ; === Kein TLS oder TLS nicht im DATA-State ===
+    ; === No TLS or TLS not in the DATA state ===
     invoke shutdown, [xsi].hSocket, dDirection            ;Send FIN to the remote host
     .if eax == NO_ERROR
       .if dDirection == SD_RECEIVE
@@ -287,7 +287,7 @@ Method NetComConnection.Disconnect, uses xsi, dDirection:DWORD
 ;      DbgCheckSockReturn "NetComConnection.Disconnect - shutdown error", eax, addr [xsi].wName
     .endif
 
-    ; === OnDisconnected asynchron posten (genau einmal) ===
+    ; === Post OnDisconnected asynchronously (exactly once) ===
     .ifBitClr [xsi].dFlags, NCC_DISCONNECT_POSTED
       BitSet [xsi].dFlags, NCC_DISCONNECT_POSTED
       m2m [xsi].dDisconnectError, dRetValue, eax
@@ -680,13 +680,13 @@ Method NetComConnection.OnConnected, uses xsi, pIOJob:PIOJOB
       ExitMethod
     .endif
 
-    ; (2) Socket empfangsbereit machen (single-IOJob mode ù nur ein ausstehender Receive)
+    ; (2) Make the socket ready to receive (single IOJob mode - only one outstanding receive)
     OCall xsi.QueueReceive
 
-    ; (3) Anwendung informieren
+    ; (3) Inform the application
     OCall [xsi].pProtocol::NetComProtocol.OnConnected, xsi
   .else
-    ; Kein TLS ù normaler Ablauf
+    ; No TLS - normal flow
     OCall [xsi].pProtocol::NetComProtocol.OnConnected, xsi
   .endif
 MethodEnd
@@ -705,11 +705,11 @@ Method NetComConnection.OnError, uses xbx xdi xsi, pIOJob:PIOJOB, dError:DWORD
   mov xbx, pIOJob
   mov xdi, [xsi].pOwner                                 ;xdi -> NetComConnectionPool
 
-  ; === Spurious Errors nach Close unterdrùcken ===
+  ; === Suppress spurious errors after Close ===
   .ifBitSet [xsi].dFlags, NCC_CLOSED
     movzx eax, [xbx].IOJOB.wOperation
     .if eax == IOJOB_RECV
-      ;IOJob aus RcvIOJobChain entfernen
+      ;Remove the IOJob from the RcvIOJobChain
       mov xcx, pIOJob
       lea xax, [xcx].IOJOB.pNextItem
       SDLL_Remove xax, xcx, xdx
@@ -719,10 +719,10 @@ Method NetComConnection.OnError, uses xbx xdi xsi, pIOJob:PIOJOB, dError:DWORD
   .endif
   ; === End Guard ===
 
-  ; === Spurious Errors nach TLS Shutdown unterdrùcken ===
-  ; Wenn der Socket bereits per shutdown(SD_SEND) halb-geschlossen ist,
-  ; erzeugen pending IOJobs WSAEESHUTDOWN (10058) oder WSAECONNRESET.
-  ; Diese sind erwartet und werden nicht an die Protocol-Schicht gemeldet.
+  ; === Suppress spurious errors after a TLS shutdown ===
+  ; If the socket is already half-closed by shutdown(SD_SEND),
+  ; pending IOJobs produce WSAESHUTDOWN (10058) or WSAECONNRESET.
+  ; These are expected and are not reported to the protocol layer.
   .ifBitSet [xsi].dFlags, NCC_SHUTDOWN_SND_LOCAL
     .if [xsi].pTLSContext != NULL
       movzx eax, [xbx].IOJOB.wOperation

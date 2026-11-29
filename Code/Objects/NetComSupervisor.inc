@@ -155,7 +155,7 @@ Method NetComSupervisor.WorkerJob, uses xbx xdi xsi
             sub eax, [xsi].dTLSShutdownTimeout
             sbb edx, 0
             .if SDWORD ptr edx >= 0
-              ; Timeout abgelaufen — abortives Close
+              ; Timeout expired - abortive close
               BitClr [xbx].$Obj(NetComConnection).dFlags, NCC_TLS_SHUTDOWN_PENDING
               OCall xbx::NetComConnection.QueueDestroy
               OCall xbx::NetComConnection.Close, TRUE

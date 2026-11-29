@@ -1,13 +1,15 @@
 ; ==================================================================================================
 ; Title:      TLS_SChannelContext.inc
 ; Author:     Kai Liebenau
-; Version:    C.2.3
+; Version:    C.2.4
 ; Purpose:    ObjAsm SChannel/SSPI-based implementation of TLS_Context.
 ;             Manages SSPI credentials, security contexts, internal reassembly and encryption
 ;             buffers for TLS record processing.
 ; Links:      - https://learn.microsoft.com/en-us/windows/win32/secauthn/schannel
 ;             - https://learn.microsoft.com/en-us/windows/win32/api/sspi/
 ; Notes:      Requires TLS_Context.inc to be loaded before this file.
+;             Version C.2.4
+;               - TranslateError strings and comments translated to English.
 ;             Version C.2.3
 ;               - ValidatePeer calls TLS_CertValidator.ValidateEx / ValidateClientEx with the
 ;                 context and the connection, so validators can decide per connection.
@@ -358,11 +360,11 @@ Object TLS_SChannelContext, TLS_SChannelContextID, TLS_Context
   DefineVariable  bCredentialValid,   DWORD,          FALSE
   DefineVariable  bContextValid,      DWORD,          FALSE
 
-  ; TLS-Zustand
+  ; TLS state
   DefineVariable  dState,             DWORD,          TLS_STATE_NONE
   DefineVariable  dLastError,         DWORD,          0
 
-  ; Stream-Sizes (nach erfolgreichem Handshake)
+  ; Stream sizes (after a successful handshake)
   DefineVariable  StreamSizes,        SecPkgContext_StreamSizes, {}
 
   ; Verschluesselungspuffer (Senderichtung)
@@ -1525,7 +1527,7 @@ MethodEnd
 ;             Sets bIsClient=FALSE, transitions state to TLS_STATE_HANDSHAKE,
 ;             initializes server credentials (SECPKG_CRED_INBOUND) using the configured
 ;             TLS_ServerCertProvider. Unlike client, the server does NOT generate an initial
-;             token — it waits for the client's ClientHello.
+;             token - it waits for the client's ClientHello.
 ; Arguments:  Arg1: -> NetComConnection.
 ; Return:     eax = OBJ_OK on success, error code on failure.
 ; Notes:      The server certificate is obtained during InitCredentials via the
@@ -1542,7 +1544,7 @@ Method TLS_SChannelContext.StartServerHandshake, uses xbx xsi, pConnection:POINT
   ; Store connection pointer for later use in ProcessHandshakeData
   m2m [xsi].pConnection, pConnection, xax
 
-  ; Transition state: NONE → HANDSHAKE
+  ; Transition state: NONE -> HANDSHAKE
   mov [xsi].dState, TLS_STATE_HANDSHAKE
 
   ; Initialize server credentials: DEFERRED to ProcessHandshakeData (SNI support).
@@ -1564,7 +1566,7 @@ Method TLS_SChannelContext.StartServerHandshake, uses xbx xsi, pConnection:POINT
   .endif
 
   ; Server is now in HANDSHAKE state, waiting for client's ClientHello
-  ; No initial token is sent — the server waits passively
+  ; No initial token is sent - the server waits passively
   mov eax, OBJ_OK
 
 @@Exit:
@@ -1834,19 +1836,19 @@ MethodEnd
 ; ==================================================================================================
 
 .const
-szTLS_ErrWrongPrincipal   db "Servername stimmt nicht mit Zertifikat ueberein", 0
-szTLS_ErrUntrustedRoot    db "Zertifikat nicht vertrauenswuerdig", 0
-szTLS_ErrCertExpired      db "Zertifikat abgelaufen", 0
-szTLS_ErrAlgoMismatch     db "Keine gemeinsame Cipher-Suite gefunden", 0
-szTLS_ErrInsufficientMem  db "Unzureichend Speicher fuer SSPI-Operation", 0
-szTLS_ErrUnknown          db "Unbekannter SSPI-Fehler", 0
+szTLS_ErrWrongPrincipal   db "Server name does not match the certificate", 0
+szTLS_ErrUntrustedRoot    db "Certificate not trusted", 0
+szTLS_ErrCertExpired      db "Certificate expired", 0
+szTLS_ErrAlgoMismatch     db "No common cipher suite found", 0
+szTLS_ErrInsufficientMem  db "Insufficient memory for the SSPI operation", 0
+szTLS_ErrUnknown          db "Unknown SSPI error", 0
 .code
 
 ; --------------------------------------------------------------------------------------------------
 ; Method:     TLS_SChannelContext.TranslateError
-; Purpose:    Translates a SECURITY_STATUS code into a human-readable German error string.
+; Purpose:    Translates a SECURITY_STATUS code into a human-readable English error string.
 ;             Maps well-known SChannel error codes to specific messages. For unknown codes,
-;             returns a generic "Unbekannter SSPI-Fehler" string.
+;             returns a generic "Unknown SSPI error" string.
 ; Arguments:  Arg1: dStatus - The SECURITY_STATUS value to translate.
 ; Return:     xax = Pointer to a static null-terminated error string.
 ; Notes:      The returned pointer is valid indefinitely (points to .const data).
