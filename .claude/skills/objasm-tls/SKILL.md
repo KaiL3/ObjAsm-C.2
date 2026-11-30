@@ -1,6 +1,6 @@
 ---
 name: objasm-tls
-description: Knowledge base for the ObjAsm TLS/SChannel layer of the NetCom framework (TLS_Context, TLS_SChannelContext, TLS_Connection_Config, TLS_CertValidator / TLS_DefaultCertValidator, TLS_CertProvider and the client/server cert providers, plus the TLS paths in NetComConnection such as OnReceivedTLS, QueueSendTLS, FlushPendingTLS, DeliverPlaintext, ApplyTLSConfig). Use this skill whenever you review, debug, extend or use TLS in ObjAsm - handshake, SNI, renegotiation / TLS 1.3 post-handshake messages, close_notify shutdown, certificate validation, mutual auth, SSPI calls (AcquireCredentialsHandle, InitializeSecurityContext, AcceptSecurityContext, EncryptMessage, DecryptMessage), SECBUFFER_EXTRA handling, SEC_E_/SEC_I_ status codes, or building an HTTPS/TLS client or server on NetCom. Also use it when the user mentions schannel.inc, sspi.inc or wincrypt.inc changes for TLS. Load the general `objasm` skill too for language/build conventions.
+description: Knowledge base for the ObjAsm TLS/SChannel layer of the NetCom framework (TLS_Context, TLS_SChannelContext, TLS_Connection_Config, TLS_CertValidator / TLS_DefaultCertValidator, TLS_CertProvider and the client/server cert providers, plus the TLS paths in NetComConnection such as OnReceivedTLS, QueueSendTLS, FlushPendingTLS, DeliverPlaintext, plus TLS_Context.ApplyConfig). Use this skill whenever you review, debug, extend or use TLS in ObjAsm - handshake, SNI, renegotiation / TLS 1.3 post-handshake messages, close_notify shutdown, certificate validation, mutual auth, SSPI calls (AcquireCredentialsHandle, InitializeSecurityContext, AcceptSecurityContext, EncryptMessage, DecryptMessage), SECBUFFER_EXTRA handling, SEC_E_/SEC_I_ status codes, or building an HTTPS/TLS client or server on NetCom. Also use it when the user mentions schannel.inc, sspi.inc or wincrypt.inc changes for TLS. Load the general `objasm` skill too for language/build conventions.
 ---
 
 # ObjAsm TLS (SChannel) layer
@@ -15,15 +15,15 @@ receive/send code - most past bugs were ordering, buffer-ownership or state-tran
 
 | File | Role |
 |---|---|
-| `TLS_Context.inc` | Abstract base (Primer): state constants `TLS_STATE_*`, search constants, TLS error codes (`AddErrMsg`, base 111111130), `SP_PROT_*` fallbacks, config setters, shared reassembly-buffer fields |
-| `TLS_SChannelContext.inc/.asm` | SChannel implementation: credentials, ISC/ASC handshake, Encrypt/Decrypt, shutdown, peer validation, buffers |
-| `TLS_Connection_Config.inc` | Shareable config container (target name, protocols, cipher ALG_IDs, validator, providers, verify-name, mutual auth). Own library; `NetCom.inc` includes only its definition (`VirtualObjects`) unless it was loaded before NetCom |
+| `TLS_Context.inc` | Abstract base (Primer): state constants `TLS_STATE_*`, search constants, TLS error codes (`AddErrMsg`, base 111111130), `SP_PROT_*` fallbacks, config setters, abstract `ApplyConfig(pConfig)`, shared reassembly-buffer fields |
+| `TLS_SChannelContext.inc/.asm` | SChannel implementation: credentials, ISC/ASC handshake, Encrypt/Decrypt, shutdown, peer validation, buffers, `ApplyConfig` (reads the `TLS_Connection_Config`) |
+| `TLS_Connection_Config.inc` | Shareable config container (target name, protocols, cipher ALG_IDs, validator, providers, verify-name, mutual auth). Own library; NetCom does not use it (it passes the `OnConfigureTLS` pointer to `TLS_Context.ApplyConfig`) |
 | `TLS_CertValidator.inc` | Abstract validator (extension point for own policies): `Validate(pCert, pszServerNameA)`, `ValidateClient(pCert)`; `ValidateEx(pCert, pszServerNameA, pTLSContext, pConnection)` / `ValidateClientEx(pCert, pTLSContext, pConnection)` are what `ValidatePeer` calls, their base implementations forward to the short ones. Rules for own validators in the object header |
 | `TLS_DefaultCertValidator.inc` | CertGetCertificateChain + CERT_CHAIN_POLICY_SSL, EKU check, hostname check, fail closed, **no revocation check** |
 | `TLS_CertProvider.inc` | Shared store lookup `FindCert` (subject / thumbprint / serial; verifies private key) |
 | `TLS_ClientCertProvider.inc`, `TLS_ServerCertProvider.inc` | Abstract `GetClientCert` / `GetServerCert(pSNIA, dLen)` |
 | `TLS_DefaultClientCertProvider.inc`, `TLS_DefaultServerCertProvider.inc` | CurrentUser\MY resp. LocalMachine\MY lookup |
-| `NetComConnection.inc` | TLS hooks: `Admit` (server start), `OnConnected` (client start), `OnReceived` -> `OnReceivedTLS`, `QueueSend` (state switch), `QueueSendTLS`, `QueueSendRaw`, `FlushPendingTLS`, `DeliverPlaintext`, `Disconnect` (close_notify), `ApplyTLSConfig` |
+| `NetComConnection.inc` | TLS hooks: `Admit` (server start), `OnConnected` (client start), `OnReceived` -> `OnReceivedTLS`, `QueueSend` (state switch), `QueueSendTLS`, `QueueSendRaw`, `FlushPendingTLS`, `DeliverPlaintext`, `Disconnect` (close_notify); `Admit`/`OnConnected` pass the config to `TLS_Context.ApplyConfig` |
 | `NetComProtocol.inc` | Callbacks `OnConfigureTLS`, `OnHandshakeComplete`, `OnHandshakeFailed` |
 | `NetComSupervisor.inc` | TLS shutdown timeout (`dTLSShutdownTimeout`, 5 s) |
 | `Code/Inc/Windows/sspi.inc`, `schannel.inc`, `wincrypt.inc` | API declarations (A and W variants!) |
@@ -121,11 +121,13 @@ NetCom does **not** create or free TLS contexts. In the protocol object:
   `dRcvPauseTimeout` instead of the inactivity timeout; `Disconnect` lifts the pause.
 - Link `Secur32.lib`, `Crypt32.lib`, `schannel.lib` (SslGetServerIdentity); include
   `WinSock2.inc`, `wincrypt.inc`, `sspi.inc`/`schannel.inc`.
-- Object order: `TLS_Context, TLS_Connection_Config, TLS_CertValidator` **before** `NetCom`, then
+- Object order: `TLS_Context` **before** `NetCom` (the TLS Test programs load
+  `TLS_Context, TLS_Connection_Config, TLS_CertValidator` together before NetCom), then
   `TLS_CertProvider`, the providers, `TLS_DefaultCertValidator`, `TLS_SChannelContext` (MakeObjects and
-  LoadObjects alike, see the TLS Test programs). NetCom itself includes `TLS_Context` and
-  `TLS_Connection_Config` only as definitions (O38), so NetCom without TLS links no TLS code; loading
-  them after NetCom stops with `TLS_Context Error: load ... before NetCom`.
+  LoadObjects alike). NetCom itself includes `TLS_Context` only as definition (O38) and does not use
+  `TLS_Connection_Config` at all (O39: `TLS_Context.ApplyConfig`), so NetCom without TLS links no TLS
+  code; loading `TLS_Context` after NetCom stops with `TLS_Context Error: load TLS_Context before NetCom`.
+  `TLS_SChannelContext` needs `TLS_Connection_Config` and `NetCom` before it.
 
 ## Reviewing or changing TLS code
 

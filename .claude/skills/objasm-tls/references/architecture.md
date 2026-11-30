@@ -26,11 +26,11 @@ selects ISC (client) vs ASC (server) everywhere.
 
 ## 2. Start
 
-- **Client** `NetComConnection.OnConnected`: `OnConfigureTLS` -> `ApplyTLSConfig` ->
+- **Client** `NetComConnection.OnConnected`: `OnConfigureTLS` -> `TLS_Context.ApplyConfig` ->
   `StartClientHandshake` (InitCredentials OUTBOUND, anonymous, `dwSessionLifespan = 1` = no session
   cache; allocate reassembly buffer `TLS_MAX_RECORD_SIZE`; first ISC with `pTargetName` -> ClientHello
   via `SendToken`) -> `QueueReceive` -> protocol `OnConnected`.
-- **Server** `NetComConnection.Admit(TRUE)`: bind to IOCP -> `OnConfigureTLS` -> `ApplyTLSConfig` ->
+- **Server** `NetComConnection.Admit(TRUE)`: bind to IOCP -> `OnConfigureTLS` -> `TLS_Context.ApplyConfig` ->
   `StartServerHandshake` (state HANDSHAKE, reassembly buffer only; credentials are deferred until
   the ClientHello is complete so SNI can choose the certificate) -> `QueueReceive`.
 - Failure to start: `OnHandshakeFailed` + `OnError`, then Disconnect (client) or
