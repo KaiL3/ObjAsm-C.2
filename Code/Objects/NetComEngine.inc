@@ -75,7 +75,7 @@ WsaErrBox proc uses xbx hParent:HWND, pMessage:PSTRING, pCaption:PSTRING, \
   if sizeof(CHR) eq 2
     shr eax, 1
   endif
-  invoke NetErr2Str, dError, xdx, eax                 ;Returns the number of CHRs written
+  invoke NetErr2Str, dError, xdx, eax                 ; Returns the number of CHRs written
   if sizeof(CHR) eq 2
     shl eax, 1
   endif
@@ -107,18 +107,18 @@ Method ListenerCollection.DestroyItem, uses xbx, pListener:PLISTENER
   .if xbx != NULL
     mov xax, [xbx].LISTENER.hSocket
     .if xax != INVALID_SOCKET
-      ;Mark it closed first: OnAccepted does not re-arm an acceptor on a closed listener
+      ; Mark it closed first: OnAccepted does not re-arm an acceptor on a closed listener
       mov hSocket, xax
       mov [xbx].LISTENER.hSocket, INVALID_SOCKET
-      ;Perform an "abortive close" of the socket, just in case.
+      ; Perform an "abortive close" of the socket, just in case.
       mov Linger.l_onoff, 1
       mov Linger.l_linger, 0
       invoke setsockopt, hSocket, SOL_SOCKET, SO_LINGER, addr Linger, sizeof Linger
       DbgOnSockError "ListenerCollection.DestroyItem - ERROR on SetSockOpt SO_LINGER"
       invoke closesocket, hSocket
     .endif
-    mov xax, pSelf                                      ;xax -> Listeners (DataCollection)
-    mov xcx, [xax].$Obj(DataCollection).pOwner          ;xcx -> NetComEngine
+    mov xax, pSelf                                      ; xax -> Listeners (DataCollection)
+    mov xcx, [xax].$Obj(DataCollection).pOwner          ; xcx -> NetComEngine
     OCall [xcx].$Obj(NetComEngine).RetiredListeners::DataCollection.Insert, xbx
   .endif
 MethodEnd
@@ -153,26 +153,26 @@ Method NetComEngine.AcquireConnection, uses xbx xdi xsi, pConnection:POINTER, dC
     invoke EnterCriticalSection, addr [xsi].ConnectionPool.CritSect
     mov xax, pConnection
     .if xax != NULL && dConnectionId != 0
-      ;Still linked? Only then its memory is valid. The pool lock keeps it linked meanwhile.
+      ; Still linked? Only then its memory is valid. The pool lock keeps it linked meanwhile.
       lea xcx, [xax + offset $Obj(NetComConnection).ChainItem]
-      lea xdi, [xsi].ConnectionChain                    ;xdi -> SENTINEL
+      lea xdi, [xsi].ConnectionChain                    ; xdi -> SENTINEL
       mov xbx, [xdi].SDLL_SENTINEL.pFirstItem
       .while xbx != xdi
         .break .if xbx == xcx
         mov xbx, [xbx].SDLL_ITEM.pNextItem
       .endw
       .if xbx != xdi
-        ;Same connection (not a reused slot) and initialized?
+        ; Same connection (not a reused slot) and initialized?
         mov xbx, pConnection
         mov eax, dConnectionId
         .if eax == [xbx].$Obj(NetComConnection).dConnectionId
           .if [xbx].$Obj(NetComConnection).pCritSect != NULL
-            ;Never wait for a connection while holding the pool lock (lock order)
+            ; Never wait for a connection while holding the pool lock (lock order)
             invoke TryEnterCriticalSection, [xbx].$Obj(NetComConnection).pCritSect
             .if eax != FALSE
               mov dResult, TRUE
             .else
-              mov dResult, -1                           ;Busy => validate again
+              mov dResult, -1                           ; Busy => validate again
             .endif
           .endif
         .endif
@@ -180,7 +180,7 @@ Method NetComEngine.AcquireConnection, uses xbx xdi xsi, pConnection:POINTER, dC
     .endif
     invoke LeaveCriticalSection, addr [xsi].ConnectionPool.CritSect
     .break .if dResult != -1
-    invoke Sleep, 0                                     ;Let the current owner finish
+    invoke Sleep, 0                                     ; Let the current owner finish
   .endw
   mov eax, dResult
 MethodEnd
@@ -217,19 +217,19 @@ Method NetComEngine.ConnectionsApply, uses xbx xdi xsi, dAction:DWORD
   .while TRUE
     mov dBusy, 0
     invoke EnterCriticalSection, addr [xsi].ConnectionPool.CritSect
-    lea xdi, [xsi].ConnectionChain                      ;xdi -> SENTINEL
-    mov xbx, [xdi].SDLL_SENTINEL.pFirstItem             ;Get first item
-    .while xbx != xdi                                   ;Empty?
+    lea xdi, [xsi].ConnectionChain                      ; xdi -> SENTINEL
+    mov xbx, [xdi].SDLL_SENTINEL.pFirstItem             ; Get first item
+    .while xbx != xdi                                   ; Empty?
       lea xax, [xbx - offset($Obj(NetComConnection).ChainItem)]
       mov pConnection, xax
-      mov xbx, [xbx].SDLL_ITEM.pNextItem                ;Move to next item
+      mov xbx, [xbx].SDLL_ITEM.pNextItem                ; Move to next item
       .if [xax].$Obj(NetComConnection).pCritSect == NULL
-        inc dBusy                                       ;Init not done yet => next pass
+        inc dBusy                                       ; Init not done yet => next pass
         .continue
       .endif
       invoke TryEnterCriticalSection, [xax].$Obj(NetComConnection).pCritSect
       .if eax == FALSE
-        inc dBusy                                       ;Busy => next pass
+        inc dBusy                                       ; Busy => next pass
       .else
         mov xcx, pConnection
         .if dAction == NCE_APPLY_DISCONNECT
@@ -250,7 +250,7 @@ Method NetComEngine.ConnectionsApply, uses xbx xdi xsi, dAction:DWORD
     .break .if dBusy == 0
     inc dPass
     .break .if dPass >= NCE_APPLY_MAX_PASSES
-    invoke Sleep, 10                                    ;Let the busy threads continue
+    invoke Sleep, 10                                    ; Let the busy threads continue
   .endw
   mov eax, dBusy
 MethodEnd
@@ -305,21 +305,22 @@ Method NetComEngine.ConnectTo, uses xbx xsi, pProtocol:$ObjPtr(NetComProtocol), 
 
   SetObject xsi
   mov dConnectionId, 0
-  ;Get a new NetComConnection and (re)initialize it.
+  ; Get a new NetComConnection and (re)initialize it.
   ?mov xdx, pProtocol
   OCall xsi.NewConnection, xdx
   .if xax != NULL
     mov xbx, xax
-    ;Read the ID before any IO is queued: from then on the engine may destroy the connection
+    ; Read the ID before any IO is queued: from then on the engine may destroy the connection
     m2m dConnectionId, [xbx].$Obj(NetComConnection).dConnectionId, eax
     OCall xbx::NetComConnection.QueueConnect, pRemoteAddr, pLocalAddr
     .if eax != NO_ERROR
-      ;If we have an error here, nothing was queued, so we can dispose our connection safely
+      ; If we have an error here, nothing was queued, so we can dispose our connection safely
+      DbgText "ConnectTo failed"
       OCall xsi.DiscardConnection, xbx
       mov dConnectionId, 0
       xor eax, eax
     .else
-      mov xax, xbx                                        ;Return xax -> NetComConnection
+      mov xax, xbx                                        ; Return xax -> NetComConnection
     .endif
   .endif
   mov edx, dConnectionId
@@ -348,7 +349,7 @@ Method NetComEngine.DiscardConnection, uses xbx xsi, pConnection:$ObjPtr(NetComC
       mov [xbx].$Obj(NetComConnection).hSocket, INVALID_SOCKET
     .endif
   .endif
-  OCall xbx::NetComConnection.FreeRessources            ;Protocol.Release and IOJob chains
+  OCall xbx::NetComConnection.FreeRessources            ; Protocol.Release and IOJob chains
   OCall xbx::NetComConnection.Done
   OCall [xsi].ConnectionPool::NetComConnectionPool.FreeItem, xbx
 MethodEnd
@@ -364,22 +365,22 @@ Method NetComEngine.Done, uses xbx xdi xsi
 
   SetObject xsi
 ;  DbgText "NetComEngine.Done"
-  ;Teardown all connections — graceful TLS shutdown
+  ; Teardown all connections — graceful TLS shutdown
   DbgLine2
-  ;Stop accepting first, so no new connections arrive during the teardown. The LISTENER memory
-  ;stays in RetiredListeners until the workers have stopped.
+  ; Stop accepting first, so no new connections arrive during the teardown. The LISTENER memory
+  ; stays in RetiredListeners until the workers have stopped.
   OCall [xsi].Listeners::DataCollection.Done
-  OCall xsi.ConnectionsDisconnect                       ;Sends TLS close_notify + TCP FIN
-  invoke Sleep, 500                                     ;Give worker time to send close_notify
-  OCall xsi.ConnectionsDestroy                          ;Mark all for destruction
-  OCall xsi.ConnectionsClose                            ;Close all sockets (abortive if needed)
+  OCall xsi.ConnectionsDisconnect                       ; Sends TLS close_notify + TCP FIN
+  invoke Sleep, 500                                     ; Give worker time to send close_notify
+  OCall xsi.ConnectionsDestroy                          ; Mark all for destruction
+  OCall xsi.ConnectionsClose                            ; Close all sockets (abortive if needed)
 
   mov xax, [xsi].pSupervisor
   .if xax != NULL
     invoke SetEvent, [xax].$Obj(NetComSupervisor).WaitHandles[NCS_EVENT_INDEX_RUN*sizeof(HANDLE)]
   .endif
 
-  ;Tell NetComEngine worker to die, and wait for the death. Then shutdown the supervisor thread.
+  ; Tell NetComEngine worker to die, and wait for the death. Then shutdown the supervisor thread.
   DbgText "NetComEngine.Done - Closing Workers"
   .ColForEach [xsi].Workers, edi
     invoke PostQueuedCompletionStatus, [xsi].hIOCP, 0, COMPLETION_KEY_KILL_WORKER, NULL
@@ -394,9 +395,9 @@ Method NetComEngine.Done, uses xbx xdi xsi
       invoke GetExitCodeThread, xdi, addr dThreadExitCode
       .if eax != 0 && dThreadExitCode == STILL_ACTIVE
         invoke TerminateThread, xdi, -1
-        ;IMPORTANT: calling TerminateThread can left synchronization objects in an
-        ;           undefined state. Don't call an Debug macro after this point,
-        ;           since you can hang the server application!
+        ; IMPORTANT: calling TerminateThread can left synchronization objects in an
+        ;            undefined state. Don't call an Debug macro after this point,
+        ;            since you can hang the server application!
       .endif
     .ColNext
   .endif
@@ -404,9 +405,9 @@ Method NetComEngine.Done, uses xbx xdi xsi
   if DEBUGGING
     mov xbx, [xsi].pOwner
     invoke EnterCriticalSection, addr [xsi].ConnectionPool.CritSect
-    lea xdi, [xsi].ConnectionChain                        ;xdi -> SENTINEL
-    mov xbx, [xdi].SDLL_SENTINEL.pFirstItem               ;Get first Item
-    .while xbx != xdi                                     ;Empty?
+    lea xdi, [xsi].ConnectionChain                        ; xdi -> SENTINEL
+    mov xbx, [xdi].SDLL_SENTINEL.pFirstItem               ; Get first Item
+    .while xbx != xdi                                     ; Empty?
       lea xcx, [xbx - offset($Obj(NetComConnection).ChainItem)]
       mov xbx, [xbx].SDLL_ITEM.pNextItem
       DbgConnection xcx
@@ -421,17 +422,17 @@ Method NetComEngine.Done, uses xbx xdi xsi
     OCall [xsi].pSupervisor::NetComSupervisor.Done
   .endif
 
-  ;No completion can refer to a closed listener any more
+  ; No completion can refer to a closed listener any more
   OCall [xsi].RetiredListeners::DataCollection.Done
 
-  ;Destroy IOCP
+  ; Destroy IOCP
   invoke CloseHandle, [xsi].hIOCP
 
-  ;Clean up resource pools
+  ; Clean up resource pools
   OCall [xsi].IOJobPool::NetComIOJobPool.Done
   OCall [xsi].ConnectionPool::NetComConnectionPool.Done
 
-  ;Housekeeping
+  ; Housekeeping
   Invoke StrDispose, [xsi].pLocalHostName
   DbgText "NetComEngine.Done"
 MethodEnd
@@ -449,7 +450,7 @@ MethodEnd
 Method NetComEngine.Init, uses xbx xsi, pOwner:POINTER, pSupervisor:POINTER, \
                                         dAllocConnections:DWORD, dAllocIOJobs:DWORD, \
                                         dIOJobBufferSize:DWORD
-  local dRetValue:DWORD, SysInfo:SYSTEM_INFO, cLocalHostName[256]:CHR    ;Max. 256 characters
+  local dRetValue:DWORD, SysInfo:SYSTEM_INFO, cLocalHostName[256]:CHR    ; Max. 256 characters
 
   SetObject xsi
 
@@ -460,25 +461,25 @@ Method NetComEngine.Init, uses xbx xsi, pOwner:POINTER, pSupervisor:POINTER, \
   lea xax, [xsi].ConnectionChain
   SDLL_Init xax
 
-  ;Override Listeners methods
+  ; Override Listeners methods
   Override [xsi].Listeners::DataCollection.DestroyItem, ListenerCollection.DestroyItem
 
-  ;Get the local host name
+  ; Get the local host name
   invoke GetHostName, addr cLocalHostName, lengthof cLocalHostName
   mov [xsi].pLocalHostName, $invoke(StrNew, addr cLocalHostName)
 
-  ;Initialize the collections
-  lea xbx, [xsi].IOJobPool                             ;xbx -> NetComIOJobPool
+  ; Initialize the collections
+  lea xbx, [xsi].IOJobPool                             ; xbx -> NetComIOJobPool
   OCall xbx::NetComIOJobPool.Init, xsi, dAllocIOJobs, dIOJobBufferSize
   OCall [xsi].ConnectionPool::NetComConnectionPool.Init, xsi, dAllocConnections, xbx
   OCall [xsi].Listeners::DataCollection.Init, xsi, 5, 5, COL_MAX_CAPACITY
   OCall [xsi].RetiredListeners::DataCollection.Init, xsi, 5, 5, COL_MAX_CAPACITY
   invoke GetSystemInfo, addr SysInfo
-  mrm [xsi].dWorkerCount, SysInfo.dwNumberOfProcessors, eax   ;Number of logical processors
+  mrm [xsi].dWorkerCount, SysInfo.dwNumberOfProcessors, eax   ; Number of logical processors
 ;  mrm [xsi].dWorkerCount, 1, eax
   OCall [xsi].Workers::XWCollection.Init, xsi, eax, 0, eax
 
-  ;Create the IOCP
+  ; Create the IOCP
   mov [xsi].hIOCP, $invoke(CreateIoCompletionPort, INVALID_HANDLE_VALUE, 0, 0, [xsi].dWorkerCount)
   .if xax == 0
     OCall xsi.ErrorReport, NULL, NCE_IOCP_INIT_ERROR
@@ -487,12 +488,12 @@ Method NetComEngine.Init, uses xbx xsi, pOwner:POINTER, pSupervisor:POINTER, \
     jmp @@Exit
   .endif
 
-  ;Initialize supervisor and worker thread
+  ; Initialize supervisor and worker thread
   .if pSupervisor != NULL
     OCall pSupervisor::NetComSupervisor.Init, xsi
   .endif
 
-  ;Create a Worker Thread per available "logical" cpu
+  ; Create a Worker Thread per available "logical" cpu
   mov ebx, [xsi].dWorkerCount
   test ebx, ebx
   .while !ZERO?
@@ -503,7 +504,7 @@ Method NetComEngine.Init, uses xbx xsi, pOwner:POINTER, pSupervisor:POINTER, \
       DbgSockError "NetComEngine.Init - Failed to create worker thread", dRetValue
       jmp @@Exit
     .endif
-    DbgHex xax, "NetComEngine.Init - New Worker"
+;    DbgHex xax, "NetComEngine.Init - New Worker"
     OCall [xsi].Workers::XWCollection.Insert, xax
     dec ebx
   .endw
@@ -527,15 +528,15 @@ Method NetComEngine.LeaveConnection, uses xbx xdi xsi, pConnection:$ObjPtr(NetCo
 
   SetObject xsi
   mov xbx, pConnection
-  mov xdi, [xbx].$Obj(NetComConnection).pCritSect       ;CritSect held by the caller
+  mov xdi, [xbx].$Obj(NetComConnection).pCritSect       ; CritSect held by the caller
   .if [xsi].pSupervisor == NULL
-    OCall xbx::NetComConnection.ReadyToDestroy?         ;Closes it first if necessary
+    OCall xbx::NetComConnection.ReadyToDestroy?         ; Closes it first if necessary
     .if eax != FALSE
       m2m pLockOwner, [xbx].$Obj(NetComConnection).pLockOwner, xax
       mov pOwnerDone, NULL
-      OCall xbx::NetComConnection.FreeRessources        ;Protocol data, IOJobs, lock owner use
-      ;A lock owner that only waited for this partner gets no further completion: destroy it
-      ;here as well, while the shared CritSect is still held
+      OCall xbx::NetComConnection.FreeRessources        ; Protocol data, IOJobs, lock owner use
+      ; A lock owner that only waited for this partner gets no further completion: destroy it
+      ; here as well, while the shared CritSect is still held
       .if pLockOwner != NULL
         OCall pLockOwner::NetComConnection.ReadyToDestroy?
         .if eax != FALSE
@@ -543,8 +544,8 @@ Method NetComEngine.LeaveConnection, uses xbx xdi xsi, pConnection:$ObjPtr(NetCo
           m2m pOwnerDone, pLockOwner, xax
         .endif
       .endif
-      ;Clear the IDs under the pool lock before the CritSect is released: AcquireConnection
-      ;(application threads) validates under the pool lock and must not get these any more
+      ; Clear the IDs under the pool lock before the CritSect is released: AcquireConnection
+      ; (application threads) validates under the pool lock and must not get these any more
       invoke EnterCriticalSection, addr [xsi].ConnectionPool.CritSect
       mov [xbx].$Obj(NetComConnection).dConnectionId, 0
       mov xax, pOwnerDone
@@ -553,10 +554,10 @@ Method NetComEngine.LeaveConnection, uses xbx xdi xsi, pConnection:$ObjPtr(NetCo
       .endif
       invoke LeaveCriticalSection, addr [xsi].ConnectionPool.CritSect
       invoke LeaveCriticalSection, xdi
-      OCall xbx::NetComConnection.Done                  ;Own CritSect of the partner
+      OCall xbx::NetComConnection.Done                  ; Own CritSect of the partner
       OCall [xsi].ConnectionPool::NetComConnectionPool.FreeItem, xbx
       .if pOwnerDone != NULL
-        OCall pOwnerDone::NetComConnection.Done         ;Deletes the shared CritSect
+        OCall pOwnerDone::NetComConnection.Done         ; Deletes the shared CritSect
         OCall [xsi].ConnectionPool::NetComConnectionPool.FreeItem, pOwnerDone
       .endif
       ExitMethod
@@ -582,14 +583,14 @@ Method NetComEngine.NewAcceptor, uses xbx xsi, pListener:PLISTENER, pProtocol:$O
   .else
     mov xbx, xax
     OCall xbx::NetComConnection.Init, addr [xsi].ConnectionPool, pProtocol
-    .if eax == 0                                        ;Zero means success
-      OCall xbx::NetComConnection.QueueAccept, pListener  ;Queue the accept job
+    .if eax == 0                                        ; Zero means success
+      OCall xbx::NetComConnection.QueueAccept, pListener  ; Queue the accept job
     .else
-      ;Init failed (NetComProtocol.Allocate or socket creation). Nothing was queued and Init has
-      ;released its resources, so the connection can be returned to the pool right away.
+      ; Init failed (NetComProtocol.Allocate or socket creation). Nothing was queued and Init has
+      ; released its resources, so the connection can be returned to the pool right away.
       mov dError, eax
       DbgWarning "NetComEngine.NewAcceptor - Connection initialization failed"
-      OCall xbx::NetComConnection.Done                  ;Delete the CritSect
+      OCall xbx::NetComConnection.Done                  ; Delete the CritSect
       OCall [xsi].ConnectionPool::NetComConnectionPool.FreeItem, xbx
       mov eax, dError
     .endif
@@ -609,20 +610,20 @@ Method NetComEngine.CreateConnection, uses xbx xsi, pProtocol:POINTER, pLockOwne
   OCall [xsi].ConnectionPool::NetComConnectionPool.NewItem
   .if xax != NULL
     mov xbx, xax
-    m2m [xbx].$Obj(NetComConnection).pLockOwner, pLockOwner, xax   ;Evaluated by Init
+    m2m [xbx].$Obj(NetComConnection).pLockOwner, pLockOwner, xax   ; Evaluated by Init
     OCall xbx::NetComConnection.Init, addr [xsi].ConnectionPool, pProtocol
-    .if eax == 0                                        ;Zero means success
-      ;Register the socket with IOCP, because we want socket event notifications
+    .if eax == 0                                        ; Zero means success
+      ; Register the socket with IOCP, because we want socket event notifications
       invoke CreateIoCompletionPort, [xbx].$Obj(NetComConnection).hSocket, [xsi].hIOCP, xbx, 0
       mov xax, pLockOwner
       .if xax != NULL
-        inc [xax].$Obj(NetComConnection).dLockUsers     ;Shared CritSect held by the caller
+        inc [xax].$Obj(NetComConnection).dLockUsers     ; Shared CritSect held by the caller
       .endif
       mov xax, xbx
     .else
-      ;Failed to initialize new connection (the owner was not counted yet)
+      ; Failed to initialize new connection (the owner was not counted yet)
       mov [xbx].$Obj(NetComConnection).pLockOwner, NULL
-      OCall xbx::NetComConnection.Done                  ;Delete the own CritSect
+      OCall xbx::NetComConnection.Done                  ; Delete the own CritSect
       OCall [xsi].ConnectionPool::NetComConnectionPool.FreeItem, xbx
       xor eax, eax
     .endif
@@ -667,7 +668,7 @@ Method NetComEngine.StartListening, uses xbx xdi xsi, dAcceptorCount:DWORD, \
   SetObject xsi
   mov dRetValue, NO_ERROR
 
-  ;Create a socket with WSA_FLAG_OVERLAPPED flag!
+  ; Create a socket with WSA_FLAG_OVERLAPPED flag!
   MemAlloc sizeof(LISTENER)
   .if xax == NULL
     mov dRetValue, WSA_NOT_ENOUGH_MEMORY
@@ -688,7 +689,7 @@ Method NetComEngine.StartListening, uses xbx xdi xsi, dAcceptorCount:DWORD, \
   mov [xbx].LISTENER.hSocket, xax
   DbgText "NetComEngine.StartListening - Listener socket created"
 
-;  ;Set socket options: disable nagle's algorithm for fast reaction time
+;  ; Set socket options: disable nagle's algorithm for fast reaction time
 ;  mov dOption, 1                                        ;1 means algo disabled
 ;  invoke setsockopt, [xbx].LISTENER.hSocket, IPPROTO_TCP, TCP_NODELAY, \
 ;                     addr dOption, sizeof dOption
@@ -716,10 +717,10 @@ Method NetComEngine.StartListening, uses xbx xdi xsi, dAcceptorCount:DWORD, \
   .endif
 
   DbgText "NetComEngine.StartListening - Socket is listening..."
-  ;Bind the listening socket to the IOCP => necessary for acceptor
+  ; Bind the listening socket to the IOCP => necessary for acceptor
   invoke CreateIoCompletionPort, [xbx].LISTENER.hSocket, [xsi].hIOCP, \
                                  COMPLETION_KEY_SOCK_ACCEPTED, 0
-  .if xax == 0                                          ;0 means failure
+  .if xax == 0                                          ; 0 means failure
     mov dRetValue, $32($invoke(GetLastError))
     DbgSockError "NetComEngine.StartListening - Listener can not de bound to the IOCP", dRetValue
     OCall pProtocol::NetComProtocol.OnError, NULL, NULL, eax
@@ -728,14 +729,14 @@ Method NetComEngine.StartListening, uses xbx xdi xsi, dAcceptorCount:DWORD, \
   .endif
 
   DbgText "NetComEngine.StartListening - Socket has been bound to IOCP"
-  ;Queue some accept NetComConnections
+  ; Queue some accept NetComConnections
   mov edi, dAcceptorCount
   test edi, edi
   .while !ZERO?
-    OCall xsi.NewAcceptor, xbx, pProtocol               ;Returns eax = error code
+    OCall xsi.NewAcceptor, xbx, pProtocol               ; Returns eax = error code
     .if eax != NO_ERROR && eax != ERROR_IO_PENDING
       .if edi == dAcceptorCount
-        mov dRetValue, eax                              ;Not a single acceptor => report it
+        mov dRetValue, eax                              ; Not a single acceptor => report it
       .endif
       .break
     .endif
@@ -759,8 +760,8 @@ Method NetComEngine.Startup
 
   invoke WSAStartup, 0202h, addr WsaData
   .if eax != 0
-    ;Write the error code into the NetComEngine template.
-    ;New instances inherit this error code and must check it.
+    ; Write the error code into the NetComEngine template.
+    ; New instances inherit this error code and must check it.
     OCall $ObjTmpl(NetComEngine)::NetComEngine.ErrorSet, NCE_WINSOCK_INIT_FAILED
   .endif
 
@@ -768,7 +769,7 @@ Method NetComEngine.Startup
   .if xax != INVALID_SOCKET
     mov hSocket, xax
 
-    ;Try to obtain a POINTER to the ConnectEx procedure, which does not change for the same provider
+    ; Try to obtain a POINTER to the ConnectEx procedure, which does not change for the same provider
     invoke WSAIoctl, hSocket, SIO_GET_EXTENSION_FUNCTION_POINTER,
                      offset WSAID_CONNECTEX, sizeof WSAID_CONNECTEX,
                      addr pConnectEx, sizeof POINTER, addr dBytesTransf, NULL, NULL
@@ -790,11 +791,11 @@ Method NetComEngine.StopListening, uses xsi
   DbgText "NetComEngine.StopListening"
   SetObject xsi
 
-  ;Close all listerners
+  ; Close all listerners
   DbgText "NetComEngine.StopListening - Closing listeners"
 
-  ;Closes all listening sockets. Pending IOs are cancelled through the IOCP,
-  ;which frees the associated acceptor connections.
+  ; Closes all listening sockets. Pending IOs are cancelled through the IOCP,
+  ; which frees the associated acceptor connections.
   OCall [xsi].Listeners::DataCollection.DisposeAll
 MethodEnd
 
@@ -815,22 +816,22 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
   SetObject xsi
   mov pEngine, xsi
   .while TRUE
-    ;The GetQueuedCompletionStatus API call will return two useful pieces of information.
-    ;One is the "completion key" of the completed IO, the other is a POINTER to the IOJob
-    ;which represents the IO operation which was completed.
-    ;Note: never abort if GetQueuedCompletionStatus returns FALSE!
-    mov pIOJob, NULL                                    ;Both are not written if no packet
-    mov xCompletionKey, 0                               ;is dequeued
+    ; The GetQueuedCompletionStatus API call will return two useful pieces of information.
+    ; One is the "completion key" of the completed IO, the other is a POINTER to the IOJob
+    ; which represents the IO operation which was completed.
+    ; Note: never abort if GetQueuedCompletionStatus returns FALSE!
+    mov pIOJob, NULL                                    ; Both are not written if no packet
+    mov xCompletionKey, 0                               ; is dequeued
     invoke GetQueuedCompletionStatus, [xsi].hIOCP, addr dBytesTransfered, addr xCompletionKey, \
                                       addr pIOJob, INFINITE
     .if eax == FALSE && pIOJob == NULL
-      ;No packet was dequeued (a failed IO has pIOJob != NULL): the key is not valid
+      ; No packet was dequeued (a failed IO has pIOJob != NULL): the key is not valid
       invoke GetLastError
-      .break .if eax == ERROR_ABANDONED_WAIT_0 || eax == ERROR_INVALID_HANDLE   ;IOCP closed
+      .break .if eax == ERROR_ABANDONED_WAIT_0 || eax == ERROR_INVALID_HANDLE   ; IOCP closed
       .continue
     .endif
 
-    ;Exit thread loop immediately if COMPLETION_KEY_KILL_WORKER received
+    ; Exit thread loop immediately if COMPLETION_KEY_KILL_WORKER received
     .break .if xCompletionKey == COMPLETION_KEY_KILL_WORKER
 
     ; ??????????????????????????????????????????????????????????????????????????
@@ -838,18 +839,18 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
     ; pIOJob holds the connection pointer here (no real OVERLAPPED!)
     ; ??????????????????????????????????????????????????????????????????????????
     .if xCompletionKey == COMPLETION_KEY_DISCONNECTED
-      mov xdi, pIOJob                                    ;xdi -> NetComConnection
+      mov xdi, pIOJob                                    ; xdi -> NetComConnection
       invoke TryEnterCriticalSection, [xdi].$Obj(NetComConnection).pCritSect
       .if eax != FALSE
         OCall [xdi].$Obj(NetComConnection).pProtocol::NetComProtocol.OnDisconnected, \
               xdi, [xdi].$Obj(NetComConnection).dDisconnectDirection, \
               [xdi].$Obj(NetComConnection).dDisconnectError
-        mov xsi, pEngine                                 ;Restore Engine pointer
-        ;Restore xdi from pIOJob — Protocol callback may have clobbered xdi (rdi)
-        ;without 'uses xdi'. pIOJob holds the Connection pointer for synthetic keys.
+        mov xsi, pEngine                                 ; Restore Engine pointer
+        ; Restore xdi from pIOJob — Protocol callback may have clobbered xdi (rdi)
+        ; without 'uses xdi'. pIOJob holds the Connection pointer for synthetic keys.
         mov xdi, pIOJob
         lock or [xdi].$Obj(NetComConnection).dFlags, NCC_DISCONNECTED_DELIVERED
-        OCall xsi.LeaveConnection, xdi                  ;Destroys it if ready (no supervisor)
+        OCall xsi.LeaveConnection, xdi                  ; Destroys it if ready (no supervisor)
       .else
         ; CritSect busy - re-post to the end of the IOCP queue
         invoke PostQueuedCompletionStatus, [xsi].hIOCP, \
@@ -858,11 +859,11 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
       .continue
 
     .elseif xCompletionKey == COMPLETION_KEY_CLOSED
-      mov xdi, pIOJob                                    ;xdi -> NetComConnection
+      mov xdi, pIOJob                                    ; xdi -> NetComConnection
       invoke TryEnterCriticalSection, [xdi].$Obj(NetComConnection).pCritSect
       .if eax != FALSE
-        ;Keep the order OnDisconnected -> OnClosed: a re-posted DISCONNECTED completion can
-        ;arrive after this one
+        ; Keep the order OnDisconnected -> OnClosed: a re-posted DISCONNECTED completion can
+        ; arrive after this one
         mov eax, [xdi].$Obj(NetComConnection).dFlags
         and eax, NCC_DISCONNECT_POSTED or NCC_DISCONNECTED_DELIVERED
         .if eax == NCC_DISCONNECT_POSTED
@@ -871,11 +872,11 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
           .continue
         .endif
         OCall [xdi].$Obj(NetComConnection).pProtocol::NetComProtocol.OnClosed, xdi
-        mov xsi, pEngine                                 ;Restore Engine pointer
-        ;Restore xdi from pIOJob — same reason as above
+        mov xsi, pEngine                                 ; Restore Engine pointer
+        ; Restore xdi from pIOJob — same reason as above
         mov xdi, pIOJob
         lock or [xdi].$Obj(NetComConnection).dFlags, NCC_CLOSED_DELIVERED
-        OCall xsi.LeaveConnection, xdi                  ;Destroys it if ready (no supervisor)
+        OCall xsi.LeaveConnection, xdi                  ; Destroys it if ready (no supervisor)
       .else
         ; CritSect busy - re-post
         invoke PostQueuedCompletionStatus, [xsi].hIOCP, \
@@ -888,7 +889,7 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
     mov xbx, pIOJob
     .if xbx != NULL
       .if xCompletionKey == COMPLETION_KEY_VOID
-        mov xdi, xbx                                    ;pConnection passed using pIOJob
+        mov xdi, xbx                                    ; pConnection passed using pIOJob
         DbgHex xdi, "NetComEngine.WorkerJob - VOID posted"
         invoke EnterCriticalSection, [xdi].$Obj(NetComConnection).pCritSect
 
@@ -897,26 +898,26 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
           mov xdi, [xbx].IOJOB.DataBuffer.ACCEPT_DATA.pConnection
 
         .else
-          mov xdi, xCompletionKey                       ;xdi -> NetComConnection
+          mov xdi, xCompletionKey                       ; xdi -> NetComConnection
         .endif
 
         invoke EnterCriticalSection, [xdi].$Obj(NetComConnection).pCritSect
         
         invoke GetSystemTimeAsFileTime, addr [xdi].$Obj(NetComConnection).LastTime
 
-        ;Determine whether the operation completed successfully or not
+        ; Determine whether the operation completed successfully or not
         invoke WSAGetOverlappedResult, [xdi].$Obj(NetComConnection).hSocket, xbx, \
                                        addr dBytesConsumed, \
                                        FALSE, addr dFlags
         mov dOvrResult, eax
-        ;Serialize on a per-connection basis
-        BitSet [xbx].IOJOB.wFlags, IOF_JOB_COMPLETED   ;Set marker
+        ; Serialize on a per-connection basis
+        BitSet [xbx].IOJOB.wFlags, IOF_JOB_COMPLETED   ; Set marker
         dec [xdi].$Obj(NetComConnection).dPendingIOJobs
         inc [xdi].$Obj(NetComConnection).dCompletedIOJobs
 
         .if dOvrResult != FALSE
-          ;Operation succeeded *****************************************************************
-          ;Each of the following connection handlers must manage the IOJob themselves
+          ; Operation succeeded *****************************************************************
+          ; Each of the following connection handlers must manage the IOJob themselves
           movzx eax, [xbx].IOJOB.wOperation
           .if eax == IOJOB_RECV
             mrm [xbx].IOJOB.dBytesConsumed, dBytesConsumed, edx
@@ -935,17 +936,17 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
             OCall xdi::NetComConnection.OnAccepted, xbx
 
           .else
-            invoke WSAGetLastError                      ;This error is thread specific
+            invoke WSAGetLastError                      ; This error is thread specific
             OCall xdi::NetComConnection.OnError, xbx, eax
           .endif
 
         .else
-          ;Operation failed! *******************************************************************
-          invoke WSAGetLastError                        ;This error is thread specific
+          ; Operation failed! *******************************************************************
+          invoke WSAGetLastError                        ; This error is thread specific
           mov dError, eax
-          ;A failed send or receive leaves its queue like a completed one. Without this, the send
-          ;queue never drains after cancelled sends (a paused source would stay paused) and no
-          ;new receive can be queued after a failed one.
+          ; A failed send or receive leaves its queue like a completed one. Without this, the send
+          ; queue never drains after cancelled sends (a paused source would stay paused) and no
+          ; new receive can be queued after a failed one.
           movzx eax, [xbx].IOJOB.wOperation
           .if eax == IOJOB_SEND
             dec [xdi].$Obj(NetComConnection).dSndQueuedIOJobs
@@ -958,14 +959,14 @@ Method NetComEngine.WorkerJob, uses xbx xdi xsi
 
       .endif
 
-      ;Without a supervisor, the connection is destroyed here as soon as it is ready
+      ; Without a supervisor, the connection is destroyed here as soon as it is ready
       OCall xsi.LeaveConnection, xdi
     .endif
 
   .endw
 
-  DbgText "NetComEngine.WorkerJob - Worker death"
-  DbgDec [xsi].IOJobPool.dCount, "NetComEngine.WorkerJob"
+;  DbgText "NetComEngine.WorkerJob - Worker death"
+;  DbgDec [xsi].IOJobPool.dCount, "NetComEngine.WorkerJob"
 MethodEnd
 
 endif

@@ -80,15 +80,15 @@ Method NetComConnection.Admit, uses xsi, dDecision:DWORD
 ;  DbgText "NetComConnection.Admit", addr [xsi].wName
   .if dDecision != FALSE
     ;Bind the NetComConnection Socket to the IOCP
-    mov xcx, [xsi].pOwner                               ;xcx -> NetComConnectionPool
-    mov xax, [xcx].$Obj(NetComConnectionPool).pOwner    ;xax -> NetComEngine
+    mov xcx, [xsi].pOwner                               ; xcx -> NetComConnectionPool
+    mov xax, [xcx].$Obj(NetComConnectionPool).pOwner    ; xax -> NetComEngine
     invoke CreateIoCompletionPort, [xsi].hSocket, [xax].$Obj(NetComEngine).hIOCP, xsi, 0
     .if eax != 0
       invoke GetSystemTimeAsFileTime, addr [xsi].StartTime
 
-      ;TLS: If pTLSContext is set, start server handshake (sets TLS_STATE_HANDSHAKE)
-      ;This must happen BEFORE QueueReceive, so that when the first client handshake
-      ;token arrives, the state machine in OnReceived routes it to ProcessHandshakeData.
+      ; TLS: If pTLSContext is set, start server handshake (sets TLS_STATE_HANDSHAKE)
+      ; This must happen BEFORE QueueReceive, so that when the first client handshake
+      ; token arrives, the state machine in OnReceived routes it to ProcessHandshakeData.
       .if [xsi].pTLSContext != NULL
         ; OnConfigureTLS: Let protocol provide TLS configuration before handshake
         OCall [xsi].pProtocol::NetComProtocol.OnConfigureTLS, xsi
@@ -98,7 +98,7 @@ Method NetComConnection.Admit, uses xsi, dDecision:DWORD
 
         OCall [xsi].pTLSContext::TLS_Context.StartServerHandshake, xsi
         .if eax != OBJ_OK
-          ;TLS could not be started => notify the protocol and drop the connection
+          ; TLS could not be started => notify the protocol and drop the connection
           mov dTLSError, eax
           OCall [xsi].pProtocol::NetComProtocol.OnHandshakeFailed, xsi, dTLSError
           OCall [xsi].pProtocol::NetComProtocol.OnError, xsi, NULL, dTLSError
@@ -115,7 +115,7 @@ Method NetComConnection.Admit, uses xsi, dDecision:DWORD
     .endif
   .else
     ;Connection rejected
-    OCall xsi.QueueDestroy                              ;Mark to be released => close & free
+    OCall xsi.QueueDestroy                              ; Mark to be released => close & free
     OCall xsi.Close, FALSE
   .endif
 MethodEnd
@@ -145,9 +145,9 @@ Method NetComConnection.CheckRcvLimit, uses xbx xdi xsi
       mov dLimit, edx
       invoke EnterCriticalSection, [xsi].pCritSect
       .ifBitClr [xsi].dFlags, NCC_CLOSED or NCC_QUEUE_DESTROY
-        xor edx, edx                                    ;edx = unconsumed BYTEs
+        xor edx, edx                                    ; edx = unconsumed BYTEs
 
-        ;Completed IOJobs in the RcvIOJobChain (a pending receive has no data yet)
+        ; Completed IOJobs in the RcvIOJobChain (a pending receive has no data yet)
         lea xdi, [xsi].RcvIOJobChain
         mov xbx, [xdi].SDLL_SENTINEL.pFirstItem
         .while xbx != xdi
@@ -158,7 +158,7 @@ Method NetComConnection.CheckRcvLimit, uses xbx xdi xsi
           mov xbx, [xbx].SDLL_ITEM.pNextItem
         .endw
 
-        ;Decrypted data not yet consumed by the protocol (TLS only)
+        ; Decrypted data not yet consumed by the protocol (TLS only)
         .if edx <= dLimit
           lea xdi, [xsi].PlaintextChain
           mov xbx, [xdi].SDLL_SENTINEL.pFirstItem
@@ -174,7 +174,7 @@ Method NetComConnection.CheckRcvLimit, uses xbx xdi xsi
           mov dResult, NCCN_RCV_LIMIT_EXCEEDED
           OCall [xsi].pProtocol::NetComProtocol.OnError, xsi, NULL, NCCN_RCV_LIMIT_EXCEEDED
           OCall xsi.QueueDestroy
-          OCall xsi.Close, TRUE                         ;Abortive close, drops all buffered data
+          OCall xsi.Close, TRUE                         ; Abortive close, drops all buffered data
         .endif
       .endif
       invoke LeaveCriticalSection, [xsi].pCritSect
@@ -206,9 +206,9 @@ Method NetComConnection.Close, uses xsi, dAbortive:DWORD
     .ifBitClr [xsi].dFlags, NCC_DISCONNECT_POSTED
       BitSet [xsi].dFlags, NCC_DISCONNECT_POSTED
       mov [xsi].dDisconnectError, NO_ERROR
-      mov [xsi].dDisconnectDirection, SD_BOTH            ;Close = both directions
-      mov xcx, [xsi].pOwner                             ;xcx -> NetComConnectionPool
-      mov xax, [xcx].$Obj(NetComConnectionPool).pOwner  ;xax -> NetComEngine
+      mov [xsi].dDisconnectDirection, SD_BOTH            ; Close = both directions
+      mov xcx, [xsi].pOwner                             ; xcx -> NetComConnectionPool
+      mov xax, [xcx].$Obj(NetComConnectionPool).pOwner  ; xax -> NetComEngine
       invoke PostQueuedCompletionStatus, [xax].$Obj(NetComEngine).hIOCP, \
              0, COMPLETION_KEY_DISCONNECTED, xsi
     .endif
@@ -216,17 +216,17 @@ Method NetComConnection.Close, uses xsi, dAbortive:DWORD
     ;Perform a "graceful" or "abortive" disconnection of the socket sending a "FIN" or "RST"
     ;to the remote endpoint
     ?mov edx, dAbortive
-    mov Linger.l_onoff, dx                              ;Linger ON/OFF
-    mov Linger.l_linger, 0                              ;Wait time = 0
+    mov Linger.l_onoff, dx                              ; Linger ON/OFF
+    mov Linger.l_linger, 0                              ; Wait time = 0
     invoke setsockopt, [xsi].hSocket, SOL_SOCKET, SO_LINGER, addr Linger, sizeof Linger
 ;    DbgCheckSockReturn "NetComConnection.Close - ERROR on SetSockOpt SO_LINGER",, addr [xsi].wName
-    BitSet [xsi].dFlags, NCC_CLOSED                    ;Set marker before closesocket!
+    BitSet [xsi].dFlags, NCC_CLOSED                    ; Set marker before closesocket!
     invoke closesocket, [xsi].hSocket
     mov [xsi].hSocket, INVALID_SOCKET
 
     ; Post OnClosed asynchronously (FIFO order: after DISCONNECTED)
-    mov xcx, [xsi].pOwner                             ;xcx -> NetComConnectionPool
-    mov xax, [xcx].$Obj(NetComConnectionPool).pOwner  ;xax -> NetComEngine
+    mov xcx, [xsi].pOwner                             ; xcx -> NetComConnectionPool
+    mov xax, [xcx].$Obj(NetComConnectionPool).pOwner  ; xax -> NetComEngine
     invoke PostQueuedCompletionStatus, [xax].$Obj(NetComEngine).hIOCP, \
            0, COMPLETION_KEY_CLOSED, xsi
   .endif
@@ -235,7 +235,7 @@ MethodEnd
 
 ; --------------------------------------------------------------------------------------------------
 ; Method:     NetComConnection.Disconnect
-; Purpose:    Disconnect writing and/or reading.
+; Purpose:    Disconnect receiving and/or sending.
 ; Arguments:  Arg1: Disconnect direction = SD_RECEIVE(0)/SD_SEND(1)/SD_BOTH(2)
 ; Return:     eax = Zero if succeeded, otherwise an error code.
 ; Note:       Can be called from any thread while the connection exists (recursive CritSect).
@@ -249,8 +249,8 @@ Method NetComConnection.Disconnect, uses xsi, dDirection:DWORD
   invoke EnterCriticalSection, [xsi].pCritSect
   .ifBitClr [xsi].dFlags, NCC_CLOSED
 
-    ;A paused receive would block the graceful close: the peer's FIN or close_notify response
-    ;would never be read. Lift the pause, unless the receive direction is shut down anyway.
+    ; A paused receive would block the graceful close: the peer's FIN or close_notify response
+    ; would never be read. Lift the pause, unless the receive direction is shut down anyway.
     .if dDirection != SD_RECEIVE
       OCall xsi.ResumeReceive
     .endif
@@ -264,18 +264,18 @@ Method NetComConnection.Disconnect, uses xsi, dDirection:DWORD
         .if eax == OBJ_OK
           BitSet [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
           invoke GetSystemTimeAsFileTime, addr [xsi].LastTime
-          ;No TCP shutdown yet: received data is still delivered until the peer's close_notify
-          ;(half-close), then OnReceivedTLS shuts down; the supervisor aborts after a timeout.
+          ; No TCP shutdown yet: received data is still delivered until the peer's close_notify
+          ; (half-close), then OnReceivedTLS shuts down; the supervisor aborts after a timeout.
           jmp @@Exit
         .endif
-        ;No close_notify could be sent: TCP shutdown below (the peer sees a FIN without
-        ;close_notify), OnDisconnected reports the TLS error
+        ; No close_notify could be sent: TCP shutdown below (the peer sees a FIN without
+        ; close_notify), OnDisconnected reports the TLS error
         mov dRetValue, eax
       .endif
     .endif
 
     ; === No TLS or TLS not in the DATA state ===
-    invoke shutdown, [xsi].hSocket, dDirection            ;Send FIN to the remote host
+    invoke shutdown, [xsi].hSocket, dDirection            ; Send FIN to the remote host
     .if eax == NO_ERROR
       .if dDirection == SD_RECEIVE
         BitSet [xsi].dFlags, NCC_SHUTDOWN_RCV_LOCAL
@@ -295,8 +295,8 @@ Method NetComConnection.Disconnect, uses xsi, dDirection:DWORD
       BitSet [xsi].dFlags, NCC_DISCONNECT_POSTED
       m2m [xsi].dDisconnectError, dRetValue, eax
       m2m [xsi].dDisconnectDirection, dDirection, eax
-      mov xcx, [xsi].pOwner                             ;xcx -> NetComConnectionPool
-      mov xax, [xcx].$Obj(NetComConnectionPool).pOwner  ;xax -> NetComEngine
+      mov xcx, [xsi].pOwner                             ; xcx -> NetComConnectionPool
+      mov xax, [xcx].$Obj(NetComConnectionPool).pOwner  ; xax -> NetComEngine
       invoke PostQueuedCompletionStatus, [xax].$Obj(NetComEngine).hIOCP, \
              0, COMPLETION_KEY_DISCONNECTED, xsi
     .endif
@@ -315,8 +315,8 @@ MethodEnd
 Method NetComConnection.Done, uses xsi
   SetObject xsi
 ;  DbgText "NetComConnection.Done ***********************************************", addr [xsi].wName
-  ;Always the own CritSect. A partner never used it; the shared one is deleted with its owner,
-  ;which is destroyed only after all partners (dLockUsers).
+  ; Always the own CritSect. A partner never used it; the shared one is deleted with its owner,
+  ; which is destroyed only after all partners (dLockUsers).
   invoke DeleteCriticalSection, addr [xsi].CritSect
   mov [xsi].pCritSect, NULL
   mov [xsi].dConnectionId, 0
@@ -339,16 +339,16 @@ Method NetComConnection.DoRcvIOJob, uses xbx xdi xsi, pIOJob:PIOJOB
 ;  DbgText "NetComConnection.DoRcvIOJob", addr [xsi].wName
 
   mov xdi, pIOJob
-  lea xcx, [xdi].IOJOB.pNextItem                        ;Get address of SDLL_ITEM
-  lea xax, [xsi].RcvIOJobChain                          ;Get address of SDLL_SENTINEL
-  SDLL_Append xax, xcx                                  ;Link this IOJob to the IO list
+  lea xcx, [xdi].IOJOB.pNextItem                        ; Get address of SDLL_ITEM
+  lea xax, [xsi].RcvIOJobChain                          ; Get address of SDLL_SENTINEL
+  SDLL_Append xax, xcx                                  ; Link this IOJob to the IO list
   mov dRcvFlags, 0
   invoke WSARecv, [xsi].hSocket, addr [xdi].IOJOB.WSABuf, 1, \
                   addr [xdi].IOJOB.dBytesConsumed, addr dRcvFlags, xdi, NULL
-  .if eax != NO_ERROR                                   ;Did read IO complete synchronously?
-    invoke WSAGetLastError                              ;No, check if it is a pending state
+  .if eax != NO_ERROR                                   ; Did read IO complete synchronously?
+    invoke WSAGetLastError                              ; No, check if it is a pending state
     .if eax == ERROR_IO_PENDING
-      xor eax, eax                                      ;Not an error
+      xor eax, eax                                      ; Not an error
     .endif
   .endif
 
@@ -359,7 +359,7 @@ Method NetComConnection.DoRcvIOJob, uses xbx xdi xsi, pIOJob:PIOJOB
   mov ebx, eax
 
   .if ebx != 0
-    OCall xsi.OnError, xdi, ebx                         ;pIOJob
+    OCall xsi.OnError, xdi, ebx                         ; pIOJob
   .endif
 
   mov eax, ebx
@@ -378,17 +378,17 @@ Method NetComConnection.DoSndIOJob, uses xbx xdi xsi, pIOJob:PIOJOB
   invoke EnterCriticalSection, [xsi].pCritSect
   invoke WSASend, [xsi].hSocket, addr [xdi].IOJOB.WSABuf, 1, \
                   addr [xdi].IOJOB.dBytesConsumed, 0, xdi, NULL
-  .if eax != NO_ERROR                                   ;Did read IO complete synchronously?
-    invoke WSAGetLastError                              ;No, check if it is a pending state
+  .if eax != NO_ERROR                                   ; Did read IO complete synchronously?
+    invoke WSAGetLastError                              ; No, check if it is a pending state
     .if eax == ERROR_IO_PENDING
-      xor eax, eax                                      ;Not an error
+      xor eax, eax                                      ; Not an error
     .endif
   .endif
 
   .if eax == 0
     inc [xsi].dPendingIOJobs
     inc [xsi].dSndQueuedIOJobs
-    ;Remember that the send queue was high: OnSendQueueLow follows when it has drained
+    ; Remember that the send queue was high: OnSendQueueLow follows when it has drained
     mov ecx, [xsi].dSndQueuedIOJobs
     .if ecx >= [xsi].dSndHighWtrMrk
       BitSet [xsi].dFlags, NCC_SND_QUEUE_HIGH
@@ -396,9 +396,9 @@ Method NetComConnection.DoSndIOJob, uses xbx xdi xsi, pIOJob:PIOJOB
   .endif
   mov ebx, eax
 
-  ;Report an immediate failure while the CritSect is held (OnError runs protocol code)
+  ; Report an immediate failure while the CritSect is held (OnError runs protocol code)
   .if ebx != 0
-    OCall xsi.OnError, xdi, ebx                         ;pIOJob
+    OCall xsi.OnError, xdi, ebx                         ; pIOJob
   .endif
 
   invoke LeaveCriticalSection, [xsi].pCritSect
@@ -424,22 +424,22 @@ Method NetComConnection.FreeRessources, uses xbx xdi xsi
   SetObject xsi
 ;  DbgText "NetComConnection.FreeRessources", addr [xsi].wName
 
-  OCall xsi.Close, TRUE                                 ;Abortive close if needed
-  OCall [xsi].pProtocol::NetComProtocol.Release, xsi    ;Release protocol resources
+  OCall xsi.Close, TRUE                                 ; Abortive close if needed
+  OCall [xsi].pProtocol::NetComProtocol.Release, xsi    ; Release protocol resources
 
   ;Iterate the RcvIOJobChain Linked List in reverse order.
   lea xbx, [xsi].RcvIOJobChain
   mov xcx, [xsi].pOwner
   m2m pIOJobPool, [xcx].$Obj(NetComConnectionPool).pIOJobPool, xax
-  mov xdi, [xbx].SDLL_SENTINEL.pLastItem                ;Get the last IOJob
-  .while xdi != xbx                                     ;Check for end of chain
-    m2m pPrevItem, [xdi].SDLL_ITEM.pPrevItem, xax       ;Save prev item in pItem
+  mov xdi, [xbx].SDLL_SENTINEL.pLastItem                ; Get the last IOJob
+  .while xdi != xbx                                     ; Check for end of chain
+    m2m pPrevItem, [xdi].SDLL_ITEM.pPrevItem, xax       ; Save prev item in pItem
     OCall pIOJobPool::NetComIOJobPool.FreeItem, addr [xdi - IOJOB_HEADER_SIZE]
-    mov xdi, pPrevItem                                  ;Move to previos item
+    mov xdi, pPrevItem                                  ; Move to previos item
   .endw
-  SDLL_Init xbx                                         ;Reset the linked list
+  SDLL_Init xbx                                         ; Reset the linked list
 
-  ;Iterate the PlaintextChain Linked List in reverse order (TLS decrypted data).
+  ; Iterate the PlaintextChain Linked List in reverse order (TLS decrypted data).
   lea xbx, [xsi].PlaintextChain
   mov xdi, [xbx].SDLL_SENTINEL.pLastItem
   .while xdi != xbx
@@ -449,7 +449,7 @@ Method NetComConnection.FreeRessources, uses xbx xdi xsi
   .endw
   SDLL_Init xbx
 
-  ;Iterate the PendingSendChain (TLS plaintext held back during the handshake).
+  ; Iterate the PendingSendChain (TLS plaintext held back during the handshake).
   lea xbx, [xsi].PendingSendChain
   mov xdi, [xbx].SDLL_SENTINEL.pLastItem
   .while xdi != xbx
@@ -459,8 +459,8 @@ Method NetComConnection.FreeRessources, uses xbx xdi xsi
   .endw
   SDLL_Init xbx
 
-  ;A partner stops using the CritSect of its lock owner. The caller still holds the shared
-  ;CritSect and leaves it through pCritSect, which stays valid until Done.
+  ; A partner stops using the CritSect of its lock owner. The caller still holds the shared
+  ; CritSect and leaves it through pCritSect, which stays valid until Done.
   mov xcx, [xsi].pLockOwner
   .if xcx != NULL
     dec [xcx].$Obj(NetComConnection).dLockUsers
@@ -516,8 +516,8 @@ Method NetComConnection.Init, uses xsi, pOwner:POINTER, pProtocol:POINTER
 ;  DbgText "NetComConnection.Init", addr [xsi].wName
 
   invoke InitializeCriticalSectionEx, addr [xsi].CritSect, 4000, 0
-  ;CritSect in use: the own one, or the one of the lock owner (NewPartner sets pLockOwner before
-  ;Init). Set once here, it never changes afterwards.
+  ; CritSect in use: the own one, or the one of the lock owner (NewPartner sets pLockOwner before
+  ; Init). Set once here, it never changes afterwards.
   mov xcx, [xsi].pLockOwner
   .if xcx != NULL
     mov xax, [xcx].$Obj(NetComConnection).pCritSect
@@ -526,10 +526,10 @@ Method NetComConnection.Init, uses xsi, pOwner:POINTER, pProtocol:POINTER
   .endif
   mov [xsi].pCritSect, xax
 
-  ;Unique connection ID, never 0 and never reused while the engine runs. Application threads keep
-  ;it with the pointer, NetComEngine.AcquireConnection tells by it if the pool slot was reused.
-  mov xcx, [xsi].pOwner                                 ;xcx -> NetComConnectionPool
-  mov xcx, [xcx].$Obj(NetComConnectionPool).pOwner      ;xcx -> NetComEngine
+  ; Unique connection ID, never 0 and never reused while the engine runs. Application threads keep
+  ; it with the pointer, NetComEngine.AcquireConnection tells by it if the pool slot was reused.
+  mov xcx, [xsi].pOwner                                 ; xcx -> NetComConnectionPool
+  mov xcx, [xcx].$Obj(NetComConnectionPool).pOwner      ; xcx -> NetComEngine
   .repeat
     mov eax, 1
     lock xadd [xcx].$Obj(NetComEngine).dNextConnectionId, eax
@@ -546,12 +546,12 @@ Method NetComConnection.Init, uses xsi, pOwner:POINTER, pProtocol:POINTER
 
   OCall pProtocol::NetComProtocol.Allocate, xsi
   .if eax == 0
-    ;Create a socket with WSA_FLAG_OVERLAPPED flag set! No WSAPROTOCOL_INFO and no Group
+    ; Create a socket with WSA_FLAG_OVERLAPPED flag set! No WSAPROTOCOL_INFO and no Group
     invoke WSASocket, AF_INETX, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED
     mov [xsi].hSocket, xax
     .if xax != INVALID_SOCKET
-      ;Set socket options: disable nagle's algorithm for fast reaction time
-      mov dOption, 1                                  ;1 means algo disabled
+      ; Set socket options: disable nagle's algorithm for fast reaction time
+      mov dOption, 1                                  ; 1 means algo disabled
       invoke setsockopt, [xsi].hSocket, IPPROTO_TCP, TCP_NODELAY, addr dOption, sizeof dOption
       DbgCheckSockReturn "NetComConnection.Init - ERROR on SetSockOpt TCP_NODELAY = 1",, addr [xsi].wName
       invoke MemZero, addr [xsi].StartTime, sizeof FILETIME
@@ -560,7 +560,7 @@ Method NetComConnection.Init, uses xsi, pOwner:POINTER, pProtocol:POINTER
       invoke WSAGetLastError
       mov dError, eax
       DbgOnSockError "NetComConnection.Init - Failed to create socket", eax,, addr [xsi].wName
-      OCall pProtocol::NetComProtocol.Release, xsi      ;Undo NetComProtocol.Allocate
+      OCall pProtocol::NetComProtocol.Release, xsi      ; Undo NetComProtocol.Allocate
       mov eax, dError
     .endif
   .endif
@@ -579,8 +579,8 @@ MethodEnd
 
 Method NetComConnection.NewPartner, uses xsi, pProtocol:POINTER
   SetObject xsi
-  mov xcx, [xsi].pOwner                                 ;xcx -> NetComConnectionPool
-  mov xcx, [xcx].$Obj(NetComConnectionPool).pOwner      ;xcx -> NetComEngine
+  mov xcx, [xsi].pOwner                                 ; xcx -> NetComConnectionPool
+  mov xcx, [xcx].$Obj(NetComConnectionPool).pOwner      ; xcx -> NetComEngine
   OCall xcx::NetComEngine.CreateConnection, pProtocol, xsi
 MethodEnd
 
@@ -600,14 +600,14 @@ Method NetComConnection.OnAccepted, uses xbx xdi xsi, pIOJob:PIOJOB
   BitClr [xsi].dFlags, NCE_ACCEPT
   BitSet [xsi].dFlags, NCC_ACCEPTED
 
-  mov xcx, [xsi].pOwner                                 ;xcx -> NetComConnectionPool
-  mov xdi, [xcx].$Obj(NetComConnectionPool).pOwner      ;xdi -> NetComEngine
+  mov xcx, [xsi].pOwner                                 ; xcx -> NetComConnectionPool
+  mov xdi, [xcx].$Obj(NetComConnectionPool).pOwner      ; xdi -> NetComEngine
   mov xbx, pIOJob
 
   .ifBitClr [xsi].dFlags, NCC_QUEUE_DESTROY
     mov xax, [xbx].IOJOB.DataBuffer.ACCEPT_DATA.pListener
 
-    ;Updates the accepting socket with the context of the listening socket.
+    ; Updates the accepting socket with the context of the listening socket.
     invoke setsockopt, [xsi].hSocket, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, \
                        addr [xax].LISTENER.hSocket, sizeof HANDLE
     DbgCheckSockReturn "NetComConnection.OnAccepted - Error on SetSockOpt SO_UPDATE_ACCEPT_CONTEXT",, addr [xsi].wName
@@ -617,18 +617,18 @@ Method NetComConnection.OnAccepted, uses xbx xdi xsi, pIOJob:PIOJOB
 ;                       addr [xsi].dRcvLstElpsdTime, addr dRcvLstElpsdTimeSize
 ;    DbgCheckSockReturn "NetComConnection.OnAccepted - ERROR on OnReceived getsockopt SO_CONNECT_TIME",, addr [xsi].wName
 
-    ;Get the address of the local endpoint
+    ; Get the address of the local endpoint
     invoke MemClone, addr [xsi].LocalAddr, addr [xbx].IOJOB.DataBuffer.ACCEPT_DATA.LocalAddr, sizeof NETCOMADDR
 ;    DbgNetComAddrIPV4 [xsi].LocalAddr, "NetComConnection.OnAccepted - LocalAddr", addr [xsi].wName
 
-    ;Get the address of the remote endpoint
+    ; Get the address of the remote endpoint
     invoke MemClone, addr [xsi].RemoteAddr, addr [xbx].IOJOB.DataBuffer.ACCEPT_DATA.RemoteAddr, sizeof NETCOMADDR
 ;    DbgNetComAddrIPV4 [xsi].RemoteAddr, "NetComConnection.OnAccepted - RemoteAddr", addr [xsi].wName
 
-    ;Notify the NetComConnection's Protocol handler
+    ; Notify the NetComConnection's Protocol handler
     OCall [xsi].pProtocol::NetComProtocol.OnAccepted, xsi
 
-    ;Create a new acceptor, unless the listener was closed (StopListening / engine Done)
+    ; Create a new acceptor, unless the listener was closed (StopListening / engine Done)
     mov xax, [xbx].IOJOB.DataBuffer.ACCEPT_DATA.pListener
     .if [xax].LISTENER.hSocket != INVALID_SOCKET
       OCall xdi::NetComEngine.NewAcceptor, xax, [xsi].pProtocol
@@ -674,11 +674,11 @@ Method NetComConnection.OnConnected, uses xsi, pIOJob:PIOJOB
     ; (1) TLS-Handshake initiieren (Context + Client Hello)
     OCall [xsi].pTLSContext::TLS_Context.StartClientHandshake, xsi
     .if eax != OBJ_OK
-      ;TLS could not be started => notify the protocol and close the connection
+      ; TLS could not be started => notify the protocol and close the connection
       mov dTLSError, eax
       OCall [xsi].pProtocol::NetComProtocol.OnHandshakeFailed, xsi, dTLSError
       OCall [xsi].pProtocol::NetComProtocol.OnError, xsi, NULL, dTLSError
-      OCall xsi.QueueDestroy                            ;Like Admit: no plaintext fallback
+      OCall xsi.QueueDestroy                            ; Like Admit: no plaintext fallback
       OCall xsi.Close, TRUE
       ExitMethod
     .endif
@@ -706,13 +706,15 @@ Method NetComConnection.OnError, uses xbx xdi xsi, pIOJob:PIOJOB, dError:DWORD
 
   SetObject xsi
   mov xbx, pIOJob
-  mov xdi, [xsi].pOwner                                 ;xdi -> NetComConnectionPool
+  mov xdi, [xsi].pOwner                                 ; xdi -> NetComConnectionPool
+
+  DbgConnection xsi
 
   ; === Suppress spurious errors after Close ===
   .ifBitSet [xsi].dFlags, NCC_CLOSED
     movzx eax, [xbx].IOJOB.wOperation
     .if eax == IOJOB_RECV
-      ;Remove the IOJob from the RcvIOJobChain
+      ; Remove the IOJob from the RcvIOJobChain
       mov xcx, pIOJob
       lea xax, [xcx].IOJOB.pNextItem
       SDLL_Remove xax, xcx, xdx
@@ -735,8 +737,8 @@ Method NetComConnection.OnError, uses xbx xdi xsi, pIOJob:PIOJOB, dError:DWORD
         SDLL_Remove xax, xcx, xdx
       .endif
       OCall [xdi].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, xbx
-      ;The shutdown cannot complete any more (no receive pending, the send side is broken):
-      ;abort without notifying the protocol instead of waiting for a supervisor timeout
+      ; The shutdown cannot complete any more (no receive pending, the send side is broken):
+      ; abort without notifying the protocol instead of waiting for a supervisor timeout
       OCall xsi.QueueDestroy
       OCall xsi.Close, TRUE
       ExitMethod
@@ -751,36 +753,36 @@ Method NetComConnection.OnError, uses xbx xdi xsi, pIOJob:PIOJOB, dError:DWORD
     BitSet [xsi].dFlags, NCE_ACCEPT
     OCall [xsi].pProtocol::NetComProtocol.OnError, xsi, xbx, dError
     mov dProtocolCommand, eax
-    ;This IOJob must be freed before HandleProtocolCmd
+    ; This IOJob must be freed before HandleProtocolCmd
     OCall [xdi].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, xbx
     OCall xsi.HandleProtocolCmd, dProtocolCommand
 
   .elseif eax == IOJOB_CONNECT
-;    DbgOnSockError "NetComConnection.OnError - Connect", dError,, addr [xsi].wName
+    DbgOnSockError "NetComConnection.OnError - Connect", dError,, addr [xsi].wName
     BitSet [xsi].dFlags, NCE_CONNECT
     OCall [xsi].pProtocol::NetComProtocol.OnError, xsi, xbx, dError
     mov dProtocolCommand, eax
-    ;This IOJob must be freed before HandleProtocolCmd
+    ; This IOJob must be freed before HandleProtocolCmd
     OCall [xdi].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, xbx
     OCall xsi.HandleProtocolCmd, dProtocolCommand
 
   .elseif eax == IOJOB_SEND
-;    DbgOnSockError "NetComConnection.OnError - Send", dError,, addr [xsi].wName
+    DbgOnSockError "NetComConnection.OnError - Send", dError,, addr [xsi].wName
     BitSet [xsi].dFlags, NCE_SEND
     OCall [xsi].pProtocol::NetComProtocol.OnError, xsi, xbx, dError
     mov dProtocolCommand, eax
-    ;This IOJob must be freed before HandleProtocolCmd
+    ; This IOJob must be freed before HandleProtocolCmd
     OCall [xdi].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, xbx
     OCall xsi.HandleProtocolCmd, dProtocolCommand
 
   .elseif eax == IOJOB_RECV
-;    DbgOnSockError "NetComConnection.OnError - Receive", dError,, addr [xsi].wName
+    DbgOnSockError "NetComConnection.OnError - Receive", dError,, addr [xsi].wName
     BitSet [xsi].dFlags, NCE_RECEIVE
     OCall [xsi].pProtocol::NetComProtocol.OnError, xsi, xbx, dError
     mov dProtocolCommand, eax
 
-    ;Note: This IOJob is linked to the NetComConnection RcvIOJobChain.
-    ;      Remove the IOJob from the RcvIOJobChain and toss it into the pool.
+    ; Note: This IOJob is linked to the NetComConnection RcvIOJobChain.
+    ;       Remove the IOJob from the RcvIOJobChain and toss it into the pool.
     mov xcx, pIOJob
     lea xax, [xcx].IOJOB.pNextItem
     SDLL_Remove xax, xcx, xdx
@@ -788,7 +790,7 @@ Method NetComConnection.OnError, uses xbx xdi xsi, pIOJob:PIOJOB, dError:DWORD
     OCall xsi.HandleProtocolCmd, dProtocolCommand
 
   .else
-;    DbgOnSockError "NetComConnection.OnError - Unknown operation", dError,, addr [xsi].wName
+    DbgOnSockError "NetComConnection.OnError - Unknown operation", dError,, addr [xsi].wName
     DbgHex [xbx].IOJOB.wOperation, "NetComConnection.OnError", addr [xsi].wName
     OCall [xdi].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, xbx
 
@@ -809,67 +811,67 @@ Method NetComConnection.OnReceived, uses xbx xdi xsi, pIOJob:PIOJOB
   ?mov xdx, pIOJob
   mov xbx, [xsi].pOwner
 
-  ;Check for special case of remote socket closure (remote sent a FIN) - end of stream
+  ; Check for special case of remote socket closure (remote sent a FIN) - end of stream
   .if [xdx].IOJOB.dBytesConsumed == 0                   ;Graceful remote shutdown send
 ;    DbgText "NetComConnection.OnReceived - FIN", addr [xsi].wName
-    BitSet [xsi].dFlags, NCC_SHUTDOWN_SND_REMOTE        ;Remote shutdown send
+    BitSet [xsi].dFlags, NCC_SHUTDOWN_SND_REMOTE        ; Remote shutdown send
 
-    ;Remove FIN IOJob from RcvIOJobChain and return to pool (contains no useful data)
+    ; Remove FIN IOJob from RcvIOJobChain and return to pool (contains no useful data)
     mov xcx, pIOJob
     lea xax, [xcx].IOJOB.pNextItem
     SDLL_Remove xax, xcx, xdx
     OCall [xbx].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, pIOJob
 
-    ;We sent close_notify (Disconnect) and the peer answered with a FIN instead of its own
-    ;close_notify: data it sent after our close_notify (half-close) can be missing, so this is
-    ;TLS_TRUNCATED too. A peer close_notify would have completed the shutdown in OnReceivedTLS.
+    ; We sent close_notify (Disconnect) and the peer answered with a FIN instead of its own
+    ; close_notify: data it sent after our close_notify (half-close) can be missing, so this is
+    ; TLS_TRUNCATED too. A peer close_notify would have completed the shutdown in OnReceivedTLS.
     .ifBitSet [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
       BitClr [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
       .ifBitClr [xsi].dFlags, NCC_CLOSED
-        invoke shutdown, [xsi].hSocket, SD_SEND         ;Our close_notify is out, FIN follows
+        invoke shutdown, [xsi].hSocket, SD_SEND         ; Our close_notify is out, FIN follows
       .endif
       BitSet [xsi].dFlags, NCC_SHUTDOWN_SND_LOCAL
       .ifBitClr [xsi].dFlags, NCC_DISCONNECT_POSTED
         BitSet [xsi].dFlags, NCC_DISCONNECT_POSTED
         mov [xsi].dDisconnectError, TLS_TRUNCATED
-        mov [xsi].dDisconnectDirection, SD_SEND          ;We initiated it
-        mov xcx, [xsi].pOwner                           ;xcx -> NetComConnectionPool
-        mov xax, [xcx].$Obj(NetComConnectionPool).pOwner ;xax -> NetComEngine
+        mov [xsi].dDisconnectDirection, SD_SEND          ; We initiated it
+        mov xcx, [xsi].pOwner                           ; xcx -> NetComConnectionPool
+        mov xax, [xcx].$Obj(NetComConnectionPool).pOwner ; xax -> NetComEngine
         invoke PostQueuedCompletionStatus, [xax].$Obj(NetComEngine).hIOCP, \
                0, COMPLETION_KEY_DISCONNECTED, xsi
       .endif
 
     .elseif [xsi].pTLSContext != NULL
       .ifBitSet [xsi].dFlags, NCC_SHUTDOWN_SND_LOCAL
-        ;Our send side is already shut down (close_notify answered in OnReceivedTLS, or a local
-        ;Disconnect): this FIN completes the shutdown sequence, nothing more to do.
+        ; Our send side is already shut down (close_notify answered in OnReceivedTLS, or a local
+        ; Disconnect): this FIN completes the shutdown sequence, nothing more to do.
       .else
-        ;FIN without close_notify: the peer ended the TLS stream without its authenticated end
-        ;marker. Data can be missing (truncation attack, or a peer that skips close_notify), a
-        ;partial record in the reassembly buffer is dropped. Shut down our side as well.
+        ; FIN without close_notify: the peer ended the TLS stream without its authenticated end
+        ; marker. Data can be missing (truncation attack, or a peer that skips close_notify), a
+        ; partial record in the reassembly buffer is dropped. Shut down our side as well.
         .ifBitClr [xsi].dFlags, NCC_CLOSED
           invoke shutdown, [xsi].hSocket, SD_SEND
           BitSet [xsi].dFlags, NCC_SHUTDOWN_SND_LOCAL
         .endif
-        ;Reported only if this FIN is the first sign of the end (no Close/Disconnect before)
+        ; Reported only if this FIN is the first sign of the end (no Close/Disconnect before)
         .ifBitClr [xsi].dFlags, NCC_DISCONNECT_POSTED
           BitSet [xsi].dFlags, NCC_DISCONNECT_POSTED
-          mov [xsi].dDisconnectError, TLS_TRUNCATED       ;OnDisconnected dResult
+          mov [xsi].dDisconnectError, TLS_TRUNCATED       ; OnDisconnected dResult
           mov [xsi].dDisconnectDirection, SD_RECEIVE
-          mov xcx, [xsi].pOwner                         ;xcx -> NetComConnectionPool
-          mov xax, [xcx].$Obj(NetComConnectionPool).pOwner  ;xax -> NetComEngine
+          mov xcx, [xsi].pOwner                         ; xcx -> NetComConnectionPool
+          mov xax, [xcx].$Obj(NetComConnectionPool).pOwner  ; xax -> NetComEngine
           invoke PostQueuedCompletionStatus, [xax].$Obj(NetComEngine).hIOCP, \
                  0, COMPLETION_KEY_DISCONNECTED, xsi
 
-          ;FIN during the initial handshake: the handshake failed. DISCONNECTED is already
-          ;posted, so a Close in the callbacks cannot replace its result.
+          ; FIN during the initial handshake: the handshake failed. DISCONNECTED is already
+          ; posted, so a Close in the callbacks cannot replace its result.
           mov xcx, [xsi].pTLSContext
           .if [xcx].$Obj(TLS_Context).bHandshakeDone == FALSE
             OCall [xsi].pTLSContext::TLS_Context.GetState
             .if eax == TLS_STATE_NONE || eax == TLS_STATE_HANDSHAKE
               OCall [xsi].pProtocol::NetComProtocol.OnHandshakeFailed, xsi, TLS_TRUNCATED
               OCall [xsi].pProtocol::NetComProtocol.OnError, xsi, NULL, TLS_TRUNCATED
-              OCall xsi.QueueDestroy                    ;No application data to keep
+              OCall xsi.QueueDestroy                    ; No application data to keep
               OCall xsi.Close, FALSE
             .endif
           .endif
@@ -879,7 +881,7 @@ Method NetComConnection.OnReceived, uses xbx xdi xsi, pIOJob:PIOJOB
     .else
       ; Normaler FIN-Pfad (non-TLS)
       .ifBitClr [xsi].dFlags, NCC_CLOSED
-        OCall xsi.Disconnect, SD_RECEIVE                  ;Local shutdown receive
+        OCall xsi.Disconnect, SD_RECEIVE                  ; Local shutdown receive
       .endif
     .endif
 
@@ -888,24 +890,24 @@ Method NetComConnection.OnReceived, uses xbx xdi xsi, pIOJob:PIOJOB
 
     ; === TLS Dispatch ===
     .if [xsi].pTLSContext != NULL
-      ;The next receive is queued before the TLS processing. OnReceivedTLS drains only completed
-      ;IOJobs, so a receive that completes synchronously cannot be consumed too early.
-      ;While the receive is paused, ResumeReceive queues it later.
+      ; The next receive is queued before the TLS processing. OnReceivedTLS drains only completed
+      ; IOJobs, so a receive that completes synchronously cannot be consumed too early.
+      ; While the receive is paused, ResumeReceive queues it later.
       .ifBitClr [xsi].dFlags, NCC_CLOSED or NCC_QUEUE_DESTROY
-        OCall xsi.QueueReceive                          ;Only if not paused and none pending
+        OCall xsi.QueueReceive                          ; Only if not paused and none pending
       .endif
       OCall xsi.OnReceivedTLS, pIOJob
-      OCall xsi.CheckRcvLimit                           ;Abort if too much data is unconsumed
+      OCall xsi.CheckRcvLimit                           ; Abort if too much data is unconsumed
       ExitMethod
     .endif
 
     ; === Non-TLS path ===
-    ;The protocol scans the RcvIOJobChain, so the next receive is queued only after it has run.
-    ;A receive queued before could complete synchronously: its data would be in the chain while
-    ;its completion is still queued (IOF_JOB_COMPLETED not set) and could be consumed and freed.
+    ; The protocol scans the RcvIOJobChain, so the next receive is queued only after it has run.
+    ; A receive queued before could complete synchronously: its data would be in the chain while
+    ; its completion is still queued (IOF_JOB_COMPLETED not set) and could be consumed and freed.
     OCall [xsi].pProtocol::NetComProtocol.IsDataComplete?, xsi, pIOJob
     .if eax == ERROR_BAD_PROTOCOL || eax == ERROR_USER_QUIT
-      ;The IOJob stays linked in the RcvIOJobChain, FreeRessources releases it
+      ; The IOJob stays linked in the RcvIOJobChain, FreeRessources releases it
       OCall xsi.Disconnect, SD_BOTH
       OCall xsi.QueueDestroy
       OCall xsi.Close, TRUE
@@ -913,18 +915,18 @@ Method NetComConnection.OnReceived, uses xbx xdi xsi, pIOJob:PIOJOB
       OCall [xsi].pProtocol::NetComProtocol.ProcessData, xsi, eax
       .if eax != 0                                      ;eax = # of BYTEs that can be disposed
         mov dConsumed, eax
-        lea xdi, [xsi].RcvIOJobChain                    ;Sentinel
-        mov xbx, [xdi].SDLL_SENTINEL.pFirstItem         ;Get first item
+        lea xdi, [xsi].RcvIOJobChain                    ; Sentinel
+        mov xbx, [xdi].SDLL_SENTINEL.pFirstItem         ; Get first item
         .while xbx != xdi && dConsumed != 0
           .ifBitClr [xbx - IOJOB_HEADER_SIZE].IOJOB.wFlags, IOF_JOB_COMPLETED
-            .break                                      ;Never release a pending receive
+            .break                                      ; Never release a pending receive
           .endif
           mov edx, [xbx - IOJOB_HEADER_SIZE].IOJOB.dBytesConsumed
           .if edx <= dConsumed
             sub dConsumed, edx
             mov xcx, [xsi].pOwner
-            lea xdx, [xbx - IOJOB_HEADER_SIZE]          ;xdx -> IOJob
-            mov xbx, [xbx].SDLL_ITEM.pNextItem          ;xbx -> next linked item
+            lea xdx, [xbx - IOJOB_HEADER_SIZE]          ; xdx -> IOJob
+            mov xbx, [xbx].SDLL_ITEM.pNextItem          ; xbx -> next linked item
             OCall [xcx].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, xdx
             .break .if dConsumed == 0
           .else
@@ -938,9 +940,9 @@ Method NetComConnection.OnReceived, uses xbx xdi xsi, pIOJob:PIOJOB
         mov [xbx].SDLL_ITEM.pPrevItem, xdi
       .endif
     .endif
-    OCall xsi.CheckRcvLimit                             ;Abort if too much data is unconsumed
+    OCall xsi.CheckRcvLimit                             ; Abort if too much data is unconsumed
     .ifBitClr [xsi].dFlags, NCC_CLOSED or NCC_QUEUE_DESTROY
-      OCall xsi.QueueReceive                            ;Only if not paused and none pending
+      OCall xsi.QueueReceive                            ; Only if not paused and none pending
     .endif
   .endif
 MethodEnd
@@ -956,11 +958,11 @@ Method NetComConnection.OnSent, uses xsi, pIOJob:PIOJOB
 ;  DbgText "NetComConnection.OnSent", addr [xsi].wName
   dec [xsi].dSndQueuedIOJobs
 
-  ;Toss the completed IOJob back in the IOJobPool (the protocol may send again below)
+  ; Toss the completed IOJob back in the IOJobPool (the protocol may send again below)
   mov xax, [xsi].pOwner
   OCall [xax].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, pIOJob
 
-  OCall xsi.CheckSndQueueLow                            ;May call Protocol.OnSendQueueLow
+  OCall xsi.CheckSndQueueLow                            ; May call Protocol.OnSendQueueLow
 MethodEnd
 
 ; --------------------------------------------------------------------------------------------------
@@ -1021,11 +1023,11 @@ Method NetComConnection.ResumeReceive, uses xsi
   invoke EnterCriticalSection, [xsi].pCritSect
   .ifBitSet [xsi].dFlags, NCC_RCV_PAUSED
     BitClr [xsi].dFlags, NCC_RCV_PAUSED
-    invoke GetSystemTimeAsFileTime, addr [xsi].LastTime ;The pause was no peer inactivity
-    ;No receive after a peer FIN (would report it twice) or a local receive shutdown
+    invoke GetSystemTimeAsFileTime, addr [xsi].LastTime ; The pause was no peer inactivity
+    ; No receive after a peer FIN (would report it twice) or a local receive shutdown
     .ifBitClr [xsi].dFlags, NCC_CLOSED or NCC_QUEUE_DESTROY or NCC_SHUTDOWN_SND_REMOTE or \
                             NCC_SHUTDOWN_RCV_LOCAL
-      OCall xsi.QueueReceive                            ;Posts only if none is outstanding
+      OCall xsi.QueueReceive                            ; Posts only if none is outstanding
     .endif
   .endif
   invoke LeaveCriticalSection, [xsi].pCritSect
@@ -1043,10 +1045,10 @@ Method NetComConnection.QueueAccept, uses xbx xdi xsi, pListener:PLISTENER
   SetObject xsi
 ;  DbgText "NetComConnection.QueueAccept", addr [xsi].wName
 
-  ;Allocate an IOJob to represent the accept IO operation
+  ; Allocate an IOJob to represent the accept IO operation
   mov xcx, [xsi].pOwner
   OCall [xcx].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.NewItem, IOJOB_ACCEPT
-  ;DbgHex xax, "NetComConnection.QueueAccept - Acceptor IOJob"
+  ; DbgHex xax, "NetComConnection.QueueAccept - Acceptor IOJob"
   .if xax == NULL
     OCall xsi.ErrorReport, NULL, WSA_NOT_ENOUGH_MEMORY
     mov eax, WSA_NOT_ENOUGH_MEMORY
@@ -1062,17 +1064,17 @@ Method NetComConnection.QueueAccept, uses xbx xdi xsi, pListener:PLISTENER
   mov [xdi].IOJOB.DataBuffer.ACCEPT_DATA.pConnection, xsi
   BitClr [xsi].dFlags, NCE_ACCEPT
   BitSet [xsi].dFlags, NCC_QUEUE_ACCEPT
-  ;if ReceiveDataLength = 0, AcceptEx completes as soon as a connection arrives,
-  ;without waiting for any data. Local and remote addresses are written into the buffer
+  ; If ReceiveDataLength = 0, AcceptEx completes as soon as a connection arrives,
+  ; without waiting for any data. Local and remote addresses are written into the buffer
   invoke AcceptEx, [xcx].LISTENER.hSocket, [xsi].hSocket, [xdi].IOJOB.WSABuf.buf, 0, \
                    sizeof ACCEPT_DATA.LocalAddr, sizeof ACCEPT_DATA.RemoteAddr, \
                    addr dBytesReceived, xdi
-  ;AcceptEx returns a BOOL: TRUE = completed synchronously (the completion is posted anyway),
-  ;FALSE = pending or failed
+  ; AcceptEx returns a BOOL: TRUE = completed synchronously (the completion is posted anyway),
+  ; FALSE = pending or failed
   .if eax == FALSE
     invoke WSAGetLastError
     .if eax == ERROR_IO_PENDING
-      xor eax, eax                                      ;Not an error
+      xor eax, eax                                      ; Not an error
     .endif
   .else
     xor eax, eax
@@ -1083,9 +1085,9 @@ Method NetComConnection.QueueAccept, uses xbx xdi xsi, pListener:PLISTENER
   .endif
   mov ebx, eax
 
-  ;Report an immediate failure while the CritSect is held (OnError runs protocol code)
+  ; Report an immediate failure while the CritSect is held (OnError runs protocol code)
   .if ebx != 0
-    OCall xsi.OnError, xdi, ebx                         ;pIOJob
+    OCall xsi.OnError, xdi, ebx                         ; pIOJob
   .endif
 
   invoke LeaveCriticalSection, [xsi].pCritSect
@@ -1102,7 +1104,7 @@ MethodEnd
 Method NetComConnection.QueueDestroy, uses xsi
   SetObject xsi
 ;  DbgText "NetComConnection.QueueDestroy", addr [xsi].wName
-  invoke EnterCriticalSection, [xsi].pCritSect      ;dFlags is changed by the workers too
+  invoke EnterCriticalSection, [xsi].pCritSect      ; dFlags is changed by the workers too
   BitSet [xsi].dFlags, NCC_QUEUE_DESTROY
   invoke LeaveCriticalSection, [xsi].pCritSect
 MethodEnd
@@ -1125,10 +1127,10 @@ Method NetComConnection.ReadyToDestroy?, uses xsi
   .ifBitSet [xsi].dFlags, NCC_QUEUE_DESTROY
     .if [xsi].dPendingIOJobs == 0
       .ifBitClr [xsi].dFlags, NCC_CLOSED
-        OCall xsi.Close, TRUE                           ;Abortive, posts the completions
+        OCall xsi.Close, TRUE                           ; Abortive, posts the completions
         xor eax, eax
       .else
-        ;NCC_CLOSED => OnClosed was posted and must have been delivered
+        ; NCC_CLOSED => OnClosed was posted and must have been delivered
         mov ecx, [xsi].dFlags
         test ecx, NCC_CLOSED_DELIVERED
         jz @@Exit
@@ -1137,7 +1139,7 @@ Method NetComConnection.ReadyToDestroy?, uses xsi
         test ecx, NCC_DISCONNECTED_DELIVERED
         jz @@Exit
       @@Ready:
-        cmp [xsi].dLockUsers, 0                         ;A partner still uses our CritSect
+        cmp [xsi].dLockUsers, 0                         ; A partner still uses our CritSect
         jne @@Exit
         mov eax, TRUE
       .endif
@@ -1160,14 +1162,14 @@ Method NetComConnection.QueueConnect, uses xbx xdi xsi, pRemoteAddr:PNETCOMADDR,
   local dOption:DWORD, dError:DWORD
 
   SetObject xsi
-  ;Here we can change the returning port
+  ; Here we can change the returning port
   mov dOption, 1
   invoke setsockopt, [xsi].hSocket, SOL_SOCKET, SO_REUSEADDR, addr dOption, sizeof dOption
 ;  DbgCheckSockReturn "NetComConnection.QueueConnect- ERROR on SetSockOpt SO_REUSEADDR"
 
   invoke MemClone, addr [xsi].RemoteAddr, pRemoteAddr, sizeof NETCOMADDR
 
-  ;Associate a local address with the socket
+  ; Associate a local address with the socket
   .if pLocalAddr != NULL
     invoke MemClone, addr [xsi].LocalAddr, pLocalAddr, sizeof NETCOMADDR
     BitSet [xsi].dFlags, NCC_BIND
@@ -1186,7 +1188,7 @@ Method NetComConnection.QueueConnect, uses xbx xdi xsi, pRemoteAddr:PNETCOMADDR,
 ;  DbgNetComAddrIPV4 [xsi].LocalAddr, "NetComConnection.QueueConnect - LocalAddr", addr [xsi].wName
 ;  DbgNetComAddrIPV4 [xsi].RemoteAddr,"NetComConnection.QueueConnect - RemoteAddr",addr [xsi].wName
 
-  mov xcx, [xsi].pOwner                                 ;xcx -> NetComConnectionPool
+  mov xcx, [xsi].pOwner                                 ; xcx -> NetComConnectionPool
   OCall [xcx].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.NewItem, IOJOB_CONNECT
   .if xax == NULL
     OCall xsi.ErrorReport, NULL, WSA_NOT_ENOUGH_MEMORY
@@ -1197,17 +1199,17 @@ Method NetComConnection.QueueConnect, uses xbx xdi xsi, pRemoteAddr:PNETCOMADDR,
 
   invoke EnterCriticalSection, [xsi].pCritSect
 
-  m2z [xdi].IOJOB.WSABuf.len                            ;Size MUST be zero
+  m2z [xdi].IOJOB.WSABuf.len                            ; Size MUST be zero
   BitClr [xsi].dFlags, NCE_CONNECT
   BitSet [xsi].dFlags, NCC_QUEUE_CONNECT
   invoke PTYP_CONNECTEX ptr pConnectEx, [xsi].hSocket, pRemoteAddr, sizeof NETCOMADDR, \
                                        NULL, 0, NULL, xdi
-  ;ConnectEx returns a BOOL: TRUE = completed synchronously (the completion is posted anyway),
-  ;FALSE = pending or failed
+  ; ConnectEx returns a BOOL: TRUE = completed synchronously (the completion is posted anyway),
+  ; FALSE = pending or failed
   .if eax == FALSE
     invoke WSAGetLastError
     .if eax == ERROR_IO_PENDING
-      xor eax, eax                                      ;Not an error
+      xor eax, eax                                      ; Not an error
     .endif
   .else
     xor eax, eax
@@ -1223,8 +1225,8 @@ Method NetComConnection.QueueConnect, uses xbx xdi xsi, pRemoteAddr:PNETCOMADDR,
   invoke LeaveCriticalSection, [xsi].pCritSect
 
   .if ebx != 0
-    ;Nothing was queued: return the IOJob. No OnError here, the caller discards the connection.
-    mov xcx, [xsi].pOwner                               ;xcx -> NetComConnectionPool
+    ; Nothing was queued: return the IOJob. No OnError here, the caller discards the connection.
+    mov xcx, [xsi].pOwner                               ; xcx -> NetComConnectionPool
     OCall [xcx].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, xdi
   .endif
 
@@ -1254,7 +1256,7 @@ Method NetComConnection.QueueReceive, uses xsi
         OCall xsi.ErrorReport, NULL, NCCN_OUT_OF_MEMORY
         mov dResult, NCCN_OUT_OF_MEMORY
       .else
-        OCall xsi.DoRcvIOJob, xax                       ;dRcvQueuedIOJobs is incr. inside DoRcvIOJob
+        OCall xsi.DoRcvIOJob, xax                       ; dRcvQueuedIOJobs is incr. inside DoRcvIOJob
         mov dResult, eax
       .endif
     .endif
@@ -1291,19 +1293,19 @@ Method NetComConnection.QueueSend, uses xbx xdi xsi, pData:POINTER, dSize:DWORD
     mov dResult, 0
     OCall [xsi].pTLSContext::TLS_Context.GetState
     .if eax == TLS_STATE_DATA
-      ;Data held back during the handshake goes first to preserve the byte order
+      ; Data held back during the handshake goes first to preserve the byte order
       OCall xsi.FlushPendingTLS
-      .ifBitClr [xsi].dFlags, NCC_SND_PAUSED            ;Backpressure check before encryption
+      .ifBitClr [xsi].dFlags, NCC_SND_PAUSED            ; Backpressure check before encryption
         OCall xsi.QueueSendTLS, pData, dSize
         mov dResult, eax
       .endif
 
     .elseif eax == TLS_STATE_HANDSHAKE || eax == TLS_STATE_NONE
-      ;Hold the plaintext back until the handshake is complete
+      ; Hold the plaintext back until the handshake is complete
       mov xbx, pData
       mov edi, dSize
       .while edi != 0
-        mov xcx, [xsi].pOwner                           ;xcx -> NetComConnectionPool
+        mov xcx, [xsi].pOwner                           ; xcx -> NetComConnectionPool
         OCall [xcx].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.NewItem, IOJOB_SEND
         .if xax == NULL
           OCall xsi.ErrorReport, NULL, NCCN_OUT_OF_MEMORY
@@ -1330,7 +1332,7 @@ Method NetComConnection.QueueSend, uses xbx xdi xsi, pData:POINTER, dSize:DWORD
         add dResult, eax
       .endw
     .endif
-    ;TLS_STATE_SHUTDOWN / TLS_STATE_ERROR: nothing is sent, dResult = 0
+    ; TLS_STATE_SHUTDOWN / TLS_STATE_ERROR: nothing is sent, dResult = 0
     invoke LeaveCriticalSection, [xsi].pCritSect
     mov eax, dResult
     ExitMethod
@@ -1339,7 +1341,7 @@ Method NetComConnection.QueueSend, uses xbx xdi xsi, pData:POINTER, dSize:DWORD
   ; --- Non-TLS ---
   invoke EnterCriticalSection, [xsi].pCritSect
   mov dResult, 0
-  .ifBitClr [xsi].dFlags, NCC_SND_PAUSED                ;Backpressure check
+  .ifBitClr [xsi].dFlags, NCC_SND_PAUSED                ; Backpressure check
     OCall xsi.QueueSendRaw, pData, dSize
     mov dResult, eax
   .endif
@@ -1363,26 +1365,26 @@ Method NetComConnection.QueueSendRaw, uses xbx xdi xsi, pData:POINTER, dSize:DWO
   SetObject xsi
   mov edi, dSize
 
-  mov xcx, [xsi].pOwner                                 ;xcx -> NetComConnectionPool
-  mov xdx, [xcx].$Obj(NetComConnectionPool).pIOJobPool  ;xdx -> NetComIOJobPool
+  mov xcx, [xsi].pOwner                                 ; xcx -> NetComConnectionPool
+  mov xdx, [xcx].$Obj(NetComConnectionPool).pIOJobPool  ; xdx -> NetComIOJobPool
   m2m dBufferSize, [xdx].$Obj(NetComIOJobPool).dBufferSize, eax
 
-  ;Application threads call this too: the CritSect keeps the chunks of one call together and
-  ;lets OnError (immediate send failure) run serialized with the workers (recursive CritSect)
+  ; Application threads call this too: the CritSect keeps the chunks of one call together and
+  ; lets OnError (immediate send failure) run serialized with the workers (recursive CritSect)
   invoke EnterCriticalSection, [xsi].pCritSect
   .while edi != 0
-    ;Nothing is sent after Close. NCC_SND_PAUSED is checked by QueueSend for application data
-    ;only: SSPI tokens (handshake, close_notify) must never be dropped.
+    ; Nothing is sent after Close. NCC_SND_PAUSED is checked by QueueSend for application data
+    ; only: SSPI tokens (handshake, close_notify) must never be dropped.
     .ifBitSet [xsi].dFlags, NCC_CLOSED
       .break
     .endif
 
-    mov xcx, [xsi].pOwner                               ;xcx -> NetComConnectionPool
+    mov xcx, [xsi].pOwner                               ; xcx -> NetComConnectionPool
     OCall [xcx].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.NewItem, IOJOB_SEND
     .if xax != NULL
       mov pItem, xax
       .if dBufferSize < edi
-        ;Send a full buffer and cycle again
+        ; Send a full buffer and cycle again
         m2m [xax].IOJOB.WSABuf.len, dBufferSize, edx
         invoke MemClone, [xax].IOJOB.WSABuf.buf, pData, dBufferSize
         OCall xsi.DoSndIOJob, pItem
@@ -1391,7 +1393,7 @@ Method NetComConnection.QueueSendRaw, uses xbx xdi xsi, pData:POINTER, dSize:DWO
         sub edi, edx
         add pData, xdx
       .else
-        ;Send a partially full buffer and break
+        ; Send a partially full buffer and break
         mov [xax].IOJOB.WSABuf.len, edi
         invoke MemClone, [xax].IOJOB.WSABuf.buf, pData, edi
         OCall xsi.DoSndIOJob, pItem
@@ -1424,14 +1426,14 @@ Method NetComConnection.FlushPendingTLS, uses xbx xdi xsi
   local pFreeJob:PIOJOB, pBuf:POINTER, dLen:DWORD
 
   SetObject xsi
-  lea xdi, [xsi].PendingSendChain                       ;xdi -> Sentinel
+  lea xdi, [xsi].PendingSendChain                       ; xdi -> Sentinel
   mov xbx, [xdi].SDLL_SENTINEL.pFirstItem
   .while xbx != xdi
-    lea xcx, [xbx - IOJOB_HEADER_SIZE]                  ;xcx -> IOJob
+    lea xcx, [xbx - IOJOB_HEADER_SIZE]                  ; xcx -> IOJob
     mov pFreeJob, xcx
     m2m pBuf, [xcx].IOJOB.WSABuf.buf, xax
     m2m dLen, [xcx].IOJOB.WSABuf.len, eax
-    mov xbx, [xbx].SDLL_ITEM.pNextItem                  ;Advance before removing
+    mov xbx, [xbx].SDLL_ITEM.pNextItem                  ; Advance before removing
     mov xax, pFreeJob
     lea xax, [xax].IOJOB.pNextItem
     SDLL_Remove xax, xcx, xdx
@@ -1477,13 +1479,13 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
   ; Stop at the first non-completed IOJob (preserves ordering guarantee).
   ; If an IOJob does not fit completely, copy what fits and keep the rest in the IOJob.
   mov dCopied, 0
-  lea xdi, [xsi].RcvIOJobChain                          ;xdi = Sentinel
-  mov xbx, [xdi].SDLL_SENTINEL.pFirstItem               ;xbx = first chain item (SDLL_ITEM ptr)
+  lea xdi, [xsi].RcvIOJobChain                          ; xdi = Sentinel
+  mov xbx, [xdi].SDLL_SENTINEL.pFirstItem               ; xbx = first chain item (SDLL_ITEM ptr)
   .while xbx != xdi
-    lea xcx, [xbx - IOJOB_HEADER_SIZE]                  ;xcx -> IOJOB
+    lea xcx, [xbx - IOJOB_HEADER_SIZE]                  ; xcx -> IOJOB
     mov pFreeJob, xcx
     .ifBitClr [xcx].IOJOB.wFlags, IOF_JOB_COMPLETED
-      .break                                            ;Not yet completed - stop here
+      .break                                            ; Not yet completed - stop here
     .endif
 
     ; Determine how many BYTEs fit into the reassembly buffer
@@ -1491,7 +1493,7 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
     .break .if [xdx].$Obj(TLS_Context).pReassemblyBuffer == NULL
     mov eax, [xdx].$Obj(TLS_Context).dReassemblyCapacity
     sub eax, [xdx].$Obj(TLS_Context).dReassemblyUsed
-    .break .if eax == 0                                 ;Buffer full - process first
+    .break .if eax == 0                                 ; Buffer full - process first
     .if eax > [xcx].IOJOB.dBytesConsumed
       mov eax, [xcx].IOJOB.dBytesConsumed
     .endif
@@ -1500,8 +1502,8 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
     ; Copy IOJob data into reassembly buffer at current offset
     mov xax, [xdx].$Obj(TLS_Context).pReassemblyBuffer
     mov edx, [xdx].$Obj(TLS_Context).dReassemblyUsed
-    add xax, xdx                                        ;xax = destination
-    mov xdx, [xcx].IOJOB.WSABuf.buf                     ;xdx = source
+    add xax, xdx                                        ; xax = destination
+    mov xdx, [xcx].IOJOB.WSABuf.buf                     ; xdx = source
     invoke MemClone, xax, xdx, dChunk
 
     ; Update dReassemblyUsed
@@ -1513,8 +1515,8 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
     mov xcx, pFreeJob
     .if eax == [xcx].IOJOB.dBytesConsumed
       ; IOJob completely consumed: remove it from the chain and return it to the pool
-      mov xbx, [xbx].SDLL_ITEM.pNextItem                ;Advance xbx to next BEFORE removing
-      lea xax, [xcx].IOJOB.pNextItem                    ;xax -> SDLL_ITEM of this IOJob
+      mov xbx, [xbx].SDLL_ITEM.pNextItem                ; Advance xbx to next BEFORE removing
+      lea xax, [xcx].IOJOB.pNextItem                    ; xax -> SDLL_ITEM of this IOJob
       SDLL_Remove xax, xdx, xcx
       mov xcx, [xsi].pOwner
       OCall [xcx].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.FreeItem, pFreeJob
@@ -1574,7 +1576,7 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
     mov xbx, pTLSCtx
     mov [xbx].$Obj(TLS_Context).dReassemblyUsed, 0
   .endif
-  jmp @@Done                                            ;TLS_STATE_ERROR / TLS_STATE_NONE
+  jmp @@Done                                            ; TLS_STATE_ERROR / TLS_STATE_NONE
 
 
   ; ==========================================================================================
@@ -1584,7 +1586,7 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
   mov xbx, pTLSCtx
   mov eax, [xbx].$Obj(TLS_Context).dReassemblyUsed
   .if eax == 0
-    jmp @@Cycle                                         ;Need more data
+    jmp @@Cycle                                         ; Need more data
   .endif
   mov dBefore, eax
   OCall pTLSCtx::TLS_Context.ProcessHandshakeData, \
@@ -1602,11 +1604,11 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
     mov xbx, pTLSCtx
     mov eax, [xbx].$Obj(TLS_Context).dReassemblyUsed
     .if eax != 0 && eax != dBefore
-      jmp @@HandshakeLoop                               ;Progress made, more data left
+      jmp @@HandshakeLoop                               ; Progress made, more data left
     .endif
-    jmp @@Cycle                                         ;Incomplete message - need more data
+    jmp @@Cycle                                         ; Incomplete message - need more data
   .endif
-  jmp @@Done                                            ;Handshake failed (already reported)
+  jmp @@Done                                            ; Handshake failed (already reported)
 
 
   ; ==========================================================================================
@@ -1617,7 +1619,7 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
   mov eax, [xbx].$Obj(TLS_Context).dReassemblyUsed
   DbgDec eax, "DATA: ResBuf"
   .if eax == 0
-    jmp @@Cycle                                         ;No data to process
+    jmp @@Cycle                                         ; No data to process
   .endif
   mov dBefore, eax
   ; Clear deferred extra before Decrypt (will be set if EXTRA data exists)
@@ -1655,7 +1657,7 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
   .endif
 
   .if dDeliverResult != 0
-    jmp @@Done                                          ;Protocol closed the connection
+    jmp @@Done                                          ; Protocol closed the connection
   .endif
 
   ; Check state transitions signalled by Decrypt
@@ -1664,9 +1666,9 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
     mov xbx, pTLSCtx
     mov eax, [xbx].$Obj(TLS_Context).dReassemblyUsed
     .if eax != 0 && eax != dBefore
-      jmp @@DecryptLoop                                 ;More records in the buffer
+      jmp @@DecryptLoop                                 ; More records in the buffer
     .endif
-    jmp @@Cycle                                         ;Incomplete record - need more data
+    jmp @@Cycle                                         ; Incomplete record - need more data
 
   .elseif eax == TLS_STATE_SHUTDOWN
     mov dShutdownDir, SD_RECEIVE
@@ -1677,14 +1679,14 @@ Method NetComConnection.OnReceivedTLS, uses xbx xdi xsi, pIOJob:PIOJOB
         ; Application data before the peer's close_notify: go on like in TLS_STATE_DATA
         mov eax, [xbx].$Obj(TLS_Context).dReassemblyUsed
         .if eax != 0 && eax != dBefore
-          jmp @@DecryptLoop                             ;More records in the buffer
+          jmp @@DecryptLoop                             ; More records in the buffer
         .endif
-        jmp @@Cycle                                     ;Need more data
+        jmp @@Cycle                                     ; Need more data
       .endif
       ; The peer answered with its close_notify: complete the TCP-level disconnect
       BitClr [xsi].dFlags, NCC_TLS_SHUTDOWN_PENDING
-      mov [xbx].$Obj(TLS_Context).dReassemblyUsed, 0   ;Data after it is ignored
-      mov dShutdownDir, SD_SEND                         ;We initiated it
+      mov [xbx].$Obj(TLS_Context).dReassemblyUsed, 0   ; Data after it is ignored
+      mov dShutdownDir, SD_SEND                         ; We initiated it
     .else
       ; Peer sent close_notify - respond unless peer already sent FIN (half-close)
       .ifBitClr [xsi].dFlags, NCC_SHUTDOWN_SND_REMOTE
@@ -1735,8 +1737,8 @@ Method NetComConnection.DeliverPlaintext, uses xbx xdi xsi, pPlain:POINTER, dSiz
   local dBufferSize:DWORD, dChunk:DWORD, dConsumed:DWORD, pItem:PIOJOB
 
   SetObject xsi
-  mov xcx, [xsi].pOwner                                 ;xcx -> NetComConnectionPool
-  mov xcx, [xcx].$Obj(NetComConnectionPool).pIOJobPool  ;xcx -> NetComIOJobPool
+  mov xcx, [xsi].pOwner                                 ; xcx -> NetComConnectionPool
+  mov xcx, [xcx].$Obj(NetComConnectionPool).pIOJobPool  ; xcx -> NetComIOJobPool
   m2m dBufferSize, [xcx].$Obj(NetComIOJobPool).dBufferSize, eax
 
   .while dSize != 0
@@ -1834,15 +1836,15 @@ Method NetComConnection.QueueSendTLS, uses xbx xdi xsi, pData:POINTER, dSize:DWO
   ; Get cbMaximumMessage for block fragmentation
   mov xbx, [xsi].pTLSContext
   mov eax, [xbx].$Obj(TLS_Context).dMaxMessageSize
-  .if eax == 0                                          ;Stream sizes not known => no TLS session
+  .if eax == 0                                          ; Stream sizes not known => no TLS session
     xor eax, eax
     ExitMethod
   .endif
   mov dBlockSize, eax
 
   ; Get IOJob buffer size
-  mov xcx, [xsi].pOwner                                 ;xcx -> NetComConnectionPool
-  mov xdx, [xcx].$Obj(NetComConnectionPool).pIOJobPool  ;xdx -> NetComIOJobPool
+  mov xcx, [xsi].pOwner                                 ; xcx -> NetComConnectionPool
+  mov xdx, [xcx].$Obj(NetComConnectionPool).pIOJobPool  ; xdx -> NetComIOJobPool
   m2m dBufferSize, [xdx].$Obj(NetComIOJobPool).dBufferSize, eax
 
   ; Fragment plaintext into blocks <= cbMaximumMessage, encrypt each, send encrypted
@@ -1867,13 +1869,13 @@ Method NetComConnection.QueueSendTLS, uses xbx xdi xsi, pData:POINTER, dSize:DWO
     m2m dEncDataRemaining, dEncryptedSize, eax
 
     .while dEncDataRemaining != 0
-      mov xcx, [xsi].pOwner                             ;xcx -> NetComConnectionPool
+      mov xcx, [xsi].pOwner                             ; xcx -> NetComConnectionPool
       OCall [xcx].$Obj(NetComConnectionPool).pIOJobPool::NetComIOJobPool.NewItem, IOJOB_SEND
       .if xax != NULL
         mov pItem, xax
         mov edx, dEncDataRemaining
         .if dBufferSize < edx
-          ;Send a full IOJob buffer and cycle again
+          ; Send a full IOJob buffer and cycle again
           m2m [xax].IOJOB.WSABuf.len, dBufferSize, edx
           invoke MemClone, [xax].IOJOB.WSABuf.buf, pEncData, dBufferSize
           OCall xsi.DoSndIOJob, pItem
@@ -1885,7 +1887,7 @@ Method NetComConnection.QueueSendTLS, uses xbx xdi xsi, pData:POINTER, dSize:DWO
           sub dEncDataRemaining, edx
           add pEncData, xdx
         .else
-          ;Send the remaining encrypted data
+          ; Send the remaining encrypted data
           m2m [xax].IOJOB.WSABuf.len, dEncDataRemaining, edx
           invoke MemClone, [xax].IOJOB.WSABuf.buf, pEncData, dEncDataRemaining
           OCall xsi.DoSndIOJob, pItem
