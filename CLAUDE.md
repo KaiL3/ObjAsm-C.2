@@ -72,3 +72,9 @@ running the relevant program in `Projects/X` (for NetCom/TLS: Core Test client/s
 - Match house style: Hungarian prefixes, standard header comment above every Method/procedure,
   bump `Version:` and add a Notes line in the file header when changing a library object.
 - Library objects do not include the Windows headers they need; the application `.asm` must.
+- NetCom/TLS changes: add an entry under "Unveröffentlicht" / "Unreleased" in
+  `Help/NetCom/DE/CHANGELOG.adoc` and `Help/NetCom/EN/CHANGELOG.adoc`, update
+  `Help/NetCom/{DE,EN}/Roadmap.adoc` (remove the item or change its status) and the status section
+  of an affected proposal in `Help/NetCom/{DE,EN}/Proposals/`. DE and EN always change together.
+- Port NetCom/TLS commits between `TLS` and `netcom-tls` with `git cherry-pick`: the NetCom and TLS
+  library sources are identical in both branches. Docs on `netcom-tls` do not reference `.claude`.

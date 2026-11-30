@@ -133,6 +133,10 @@ NetCom does **not** create or free TLS contexts. In the protocol object:
 
 - Start from `references/known-issues.md`: it lists what was already analysed, what was fixed and
   what is still open, with the reasoning. Update it when you fix or find something.
+- `known-issues.md` is the detailed review log (fork only). The public view of the open items is
+  `Help/NetCom/{DE,EN}/Roadmap.adoc` (same O-numbers), implemented changes go into
+  `Help/NetCom/{DE,EN}/CHANGELOG.adoc` under "Unveröffentlicht" / "Unreleased", larger plans are
+  proposals in `Help/NetCom/{DE,EN}/Proposals/`. Keep all of them in sync, DE and EN together.
 - For any SSPI call, check: input/output SecBuffer types, `*_REQ_ALLOCATE_MEMORY` + `FreeContextBuffer`,
   EXTRA handling, the A/W variant, and every SEC_I_ status (CONTINUE_NEEDED, INCOMPLETE_CREDENTIALS,
   RENEGOTIATE, CONTEXT_EXPIRED) and SEC_E_INCOMPLETE_MESSAGE.

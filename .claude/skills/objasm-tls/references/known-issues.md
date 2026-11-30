@@ -4,6 +4,8 @@ Last full review: 2026-10-11 (branch `TLS`, on top of c26a37eb plus uncommitted 
 Security review NetCom/TLS: 2026-11-20 (static code review, nothing changed, nothing tested) -> O12-O20.
 Keep this file current: add new findings, change the status when something is fixed, and say how it
 was verified. "Assembled" means all four variants (32/64 x A/W) assemble; it does not mean tested.
+Open items also appear in `Help/NetCom/{DE,EN}/Roadmap.adoc` (since 2026-11-30, same O-numbers);
+when an item is fixed, remove it there and add a `CHANGELOG.adoc` entry (DE and EN).
 
 ## Fixed in October 2026 (committed since)
 

@@ -828,5 +828,5 @@ Relevant touch points:
 * `Help/NetCom/EN/CHANGELOG.adoc` — implemented changes
 * `Help/NetCom/EN/Proposals/` — design proposals for future features
 * `Help/NetCom/EN/API.adoc` — API reference
-* `.claude/skills/objasm-tls/references/known-issues.md` — review log (findings O1–O37, status)
+* `.claude/skills/objasm-tls/references/known-issues.md` — review log (findings O1–O41, status)
 * `.claude/skills/objasm-tls/scripts/nettest/` — runtime tests (load, shutdown, SRPS, truncation)
