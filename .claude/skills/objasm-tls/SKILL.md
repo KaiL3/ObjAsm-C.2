@@ -183,6 +183,9 @@ Wait Chain Traversal. Use release builds (no `DEBUG(WND)`) and moderate load. Be
 against `openssl s_server`/`s_client` or `curl -v --resolve host:port:127.0.0.1`, including SNI with
 a large ClientHello, mutual auth, peer close_notify, local Disconnect, and TLS 1.3 on Windows 11 /
 Server 2022 (Windows 10 SChannel does not negotiate TLS 1.3).
+Drive `openssl s_server` / `s_client` through a console, not through a redirected stdin: on
+Windows they then block on stdin and read the socket only after each input line, which breaks
+renegotiation tests (known-issues O44).
 
 ## Debugging
 
