@@ -106,7 +106,9 @@ Tokens (`SendToken`) go through `QueueSendRaw`, which stops early when `NCC_SND_
   `NetComSupervisor` closes abortively after `dTLSShutdownTimeout` (from LastTime, refreshed by
   every completion).
 - **Peer** close_notify (`SEC_I_CONTEXT_EXPIRED`): reply with our close_notify unless the peer already
-  sent FIN, then `shutdown(SD_SEND)` + DISCONNECTED(SD_RECEIVE).
+  sent FIN, then `shutdown(SD_SEND)` + DISCONNECTED(SD_RECEIVE). The reply also needs
+  `ApplyControlToken(SCHANNEL_SHUTDOWN)` first: without it ISC/ASC generate a renegotiation
+  (HelloRequest / ClientHello) instead of the close_notify (O7, fixed in C.2.6).
 - **FIN without close_notify** (truncation): `shutdown(SD_SEND)` + DISCONNECTED with
   `dDisconnectError = TLS_TRUNCATED` (OnDisconnected `dResult`), only if nothing was posted before.
   During the initial handshake (`bHandshakeDone == FALSE`, state NONE/HANDSHAKE) additionally
