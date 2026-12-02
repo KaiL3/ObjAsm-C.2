@@ -1,7 +1,7 @@
 ; ==================================================================================================
 ; Title:      NetCom.inc
 ; Author:     G. Friedrich
-; Version:    C.1.0
+; Version:    C.1.2
 ; Purpose:    ObjAsm object cluster. Support of NetCom objects.
 ; Links:      - http://www.codeproject.com/KB/IP/jbsocketserver3.aspx
 ;             - http://msdn.microsoft.com/en-us/library/ms741394(VS.85).aspx
@@ -39,6 +39,40 @@
 ;
 ;             ServiceNames: look at %WINDIR%\system32\drivers\etc\services
 ;
+;             Version C.1.2, November 2026
+;               - TLS_Context is included as definition only (VirtualObjects: no code, no
+;                 templates) unless the application loaded it before NetCom. NetCom without TLS
+;                 links no TLS code. TLS_Connection_Config and TLS_CertValidator are no longer
+;                 included by NetCom; the config is applied by TLS_Context.ApplyConfig
+;                 (NetComConnection.ApplyTLSConfig removed).
+;             Version C.1.1, November 2026
+;               - NetComSupervisor: dHandshakeTimeout (TLS initial handshake deadline).
+;               - NetComProtocol: dMaxRcvBuffered (receive limit per connection).
+;               - NetComConnection: PauseReceive/ResumeReceive (receive flow control), PauseTime.
+;               - NetComSupervisor: dRcvPauseTimeout.
+;               - NetComEngine.NewAcceptor: a failed NetComConnection.Init (e.g. Allocate) no
+;                 longer queues AcceptEx; NetComProtocol.Allocate failure contract documented.
+;               - NetComEngine.DiscardConnection: releases a connection without IO in flight
+;                 without posting OnDisconnected/OnClosed (ConnectTo error path).
+;               - NetComConnection.QueueConnect/QueueAccept: ConnectEx/AcceptEx BOOL result.
+;               - NetComConnection: Close/Disconnect/QueueDestroy thread-safe (CritSect),
+;                 ReadyToDestroy? used by the supervisor and the worker; non-TLS receive path
+;                 fixes (double free on protocol error, receive queued after the protocol).
+;               - NetComEngine: ConnectionsApply (no blocking on connections under the pool
+;                 lock), LeaveConnection (destroy check also after synthetic completions).
+;               - NetComSupervisor: no protocol callbacks while the pool lock is held.
+;               - NetComEngine: RetiredListeners (listener memory kept until the workers have
+;                 stopped); NetComConnection.OnAccepted re-arms only open listeners.
+;               - NetComConnection: TLS error paths abort the connection; NetComEngine:
+;                 StartListening reports a failure to queue any acceptor.
+;               - NetComConnection: the CritSect is used through pCritSect; NewPartner creates a
+;                 connection that shares the CritSect of another one (e.g. both sides of a proxy
+;                 pair: one thread at a time per pair, no lock cycles between them).
+;               - NetComConnection.dConnectionId, NetComEngine.AcquireConnection/ReleaseConnection:
+;                 application threads keep (pointer, ID) instead of a bare pointer and use the
+;                 connection only while it is acquired (validated and locked).
+;               - NetComProtocol.OnSendQueueLow: called once when the send queue of a connection
+;                 has drained to dSndLowWtrMrk after it had reached dSndHighWtrMrk (backpressure).
 ;             Version C.1.0, October 2017
 ;               - Initial release.
 ; ==================================================================================================
@@ -100,27 +134,27 @@
 
 
 SO_CONNECT_TIME             equ   0700Ch
-;SO_EXCLUSIVEADDRUSE
+; SO_EXCLUSIVEADDRUSE
 
-;IO socket operations
+; IO socket operations
 IOJOB_ACCEPT                equ   1h
 IOJOB_CONNECT               equ   2h
 IOJOB_RECV                  equ   3h
 IOJOB_SEND                  equ   4h
 
-;IO Job Flag
-IOF_JOB_COMPLETED           equ   BIT00     ;Completed
+; IO Job Flag
+IOF_JOB_COMPLETED           equ   BIT00     ; Completed
 
 ERROR_BAD_PROTOCOL          equ   -1
 ERROR_USER_QUIT             equ   -2
 
-;Protocol commands
-PROT_CMD_NONE               equ   0         ;Do nothing
-PROT_CMD_DISCONNECT         equ   1         ;Connection disconnect
-PROT_CMD_CLOSE              equ   2         ;Connection teardown
-PROT_CMD_DESTROY            equ   3         ;Destroy connection object
+; Protocol commands
+PROT_CMD_NONE               equ   0         ; Do nothing
+PROT_CMD_DISCONNECT         equ   1         ; Connection disconnect
+PROT_CMD_CLOSE              equ   2         ; Connection teardown
+PROT_CMD_DESTROY            equ   3         ; Destroy connection object
 
-;NetComConnection flags
+; NetComConnection flags
 NCC_SHUTDOWN_RCV_REMOTE     equ   BIT00
 NCC_SHUTDOWN_SND_REMOTE     equ   BIT01
 NCC_SHUTDOWN_RCV_LOCAL      equ   BIT02
@@ -131,9 +165,9 @@ NCC_DISCONNECTED_REMOTE     equ   NCC_SHUTDOWN_RCV_REMOTE or NCC_SHUTDOWN_SND_RE
 NCC_DISCONNECTED_SEND       equ   NCC_SHUTDOWN_RCV_REMOTE or NCC_SHUTDOWN_SND_LOCAL
 NCC_DISCONNECTED_RECEIVE    equ   NCC_SHUTDOWN_RCV_LOCAL  or NCC_SHUTDOWN_SND_REMOTE
 
-;Lifecycle control
+; NetComConnection Lifecycle control
 NCC_CLOSED                  equ   BIT04
-NCC_QUEUE_DESTROY           equ   BIT05     ;Marked to terminate the connection object
+NCC_QUEUE_DESTROY           equ   BIT05     ; Marked to terminate the connection object
 NCC_QUEUE_ACCEPT            equ   BIT06
 NCC_ACCEPTED                equ   BIT07
 NCC_QUEUE_CONNECT           equ   BIT08
@@ -142,18 +176,25 @@ NCC_BIND                    equ   BIT10
 NCC_BOUND                   equ   BIT11
 NCC_DONE                    equ   BIT12
 
-;Backpressure control
+; NetComConnection TLS shutdown lifecycle
+NCC_TLS_SHUTDOWN_PENDING    equ   BIT13     ; TLS close_notify sent, waiting for the peer
+NCC_DISCONNECT_POSTED       equ   BIT14     ; COMPLETION_KEY_DISCONNECTED posted to the IOCP
+NCC_DISCONNECTED_DELIVERED  equ   BIT15     ; OnDisconnected delivered to the protocol
+NCC_CLOSED_DELIVERED        equ   BIT16     ; OnClosed delivered to the protocol
+
+; NetComConnection Backpressure control
 NCC_RCV_PAUSED              equ   BIT24
 NCC_SND_PAUSED              equ   BIT25
+NCC_SND_QUEUE_HIGH          equ   BIT26     ; Send queue reached dSndHighWtrMrk => OnSendQueueLow follows
 
-;NetCom Error states
-NCE_ACCEPT                  equ   BIT27     ;Error happend while accepting
-NCE_CONNECT                 equ   BIT28     ;Error happend while connecting
-NCE_SEND                    equ   BIT29     ;Error happend while sending
-NCE_RECEIVE                 equ   BIT30     ;Error happend while receiving
-NCE_UNKNOWN                 equ   BIT31     ;Error happend during an unknown operation
+; NetCom Error states
+NCE_ACCEPT                  equ   BIT27     ; Error happend while accepting
+NCE_CONNECT                 equ   BIT28     ; Error happend while connecting
+NCE_SEND                    equ   BIT29     ; Error happend while sending
+NCE_RECEIVE                 equ   BIT30     ; Error happend while receiving
+NCE_UNKNOWN                 equ   BIT31     ; Error happend during an unknown operation
 
-;Error codes
+; Error codes
 ERROR_BASE = 111111110
 AddErrMsg NCE_WINSOCK_INIT_FAILED,          "NetComEngine failed initializing WinSock library"
 AddErrMsg NCE_IOCP_INIT_ERROR,              "NetComEngine failed to create an IOCP"
@@ -170,8 +211,10 @@ AddErrMsg NCCN_OUT_OF_MEMORY,               "Out of memory in NetComConnection"
 AddErrMsg NCCN_DISCONNECTED,                "NetComConnection disconnected"
 
 AddErrMsg NCSP_OUT_OF_MEMORY,               "Out of memory in NetComSvrProtocol"
+AddErrMsg NCCN_RCV_LIMIT_EXCEEDED,          "NetComConnection receive limit exceeded"
+AddErrMsg NCCN_RCV_PAUSE_TIMEOUT,           "NetComConnection receive pause timeout"
 
-;WSA GUIDs
+; WSA GUIDs
 WSAID_CONNECTEX            GUID {025A207B9h,0DDF3h,04660h,{08Eh,0E9h,076h,0E5h,08Ch,074h,006h,03Eh}}
 ;WSAID_ACCEPTEX             GUID {0B5367DF1h,0CBACh,011CFh,{095h,0CAh,000h,080h,05Fh,048h,0A1h,092h}}
 ;WSAID_DISCONNECTEX         GUID {07FDA2E11h,08630h,0436Fh,{0A0h,031h,0F5h,036h,0A6h,0EEh,0C1h,057h}}
@@ -187,16 +230,16 @@ SIO_GET_EXTENSION_FUNCTION_POINTER  equ IOC_INOUT or IOC_WS2 or 6
 SO_UPDATE_ACCEPT_CONTEXT      equ   700Bh
 SO_UPDATE_CONNECT_CONTEXT     equ   7010h
 
-_NETCOMADDR_ struc                          ;Auxiliar structure to get the total size
+_NETCOMADDR_ struc                          ; Auxiliar structure to get the total size
   union
-    SOCKADDR                  {}            ;IPv4
-    SOCKADDR_IN               {}            ;IPv4 only
-    SOCKADDR_IN6              {}            ;IPv6 only
-    SOCKADDR_STORAGE          {}            ;IPv4, IPv6, NetBIOS, infrared or Bluetooth
+    SOCKADDR                  {}            ; IPv4
+    SOCKADDR_IN               {}            ; IPv4 only
+    SOCKADDR_IN6              {}            ; IPv6 only
+    SOCKADDR_STORAGE          {}            ; IPv4, IPv6, NetBIOS, infrared or Bluetooth
   ends
 _NETCOMADDR_ ends
 
-NETCOMADDR struc           ;Universal address structure
+NETCOMADDR struc                            ; Universal address structure
   wFamily         WORD  ?
   wPort           WORD  ?
   Address         BYTE  sizeof(_NETCOMADDR_) - 2*sizeof(WORD) dup(?)
@@ -211,30 +254,30 @@ PLISTENER typedef ptr LISTENER
 
 ;This structure is not integrated into IOJOB to be able to calculate some offsets
 IOJOB_HEADER struc 2
-  Ovl             OVERLAPPED  {}            ;Must be always the first structure member!
-  wOperation      WORD        ?             ;Operation ID, i.e. IOJOB_RECV
-  wFlags          WORD        ?             ;Flags: IOF_JOB_????
-  dBytesConsumed  DWORD       ?             ;#bytes currently placed in the buffer
+  Ovl             OVERLAPPED  {}            ; Must be always the first structure member!
+  wOperation      WORD        ?             ; Operation ID, i.e. IOJOB_RECV
+  wFlags          WORD        ?             ; Flags: IOF_JOB_????
+  dBytesConsumed  DWORD       ?             ; #bytes currently placed in the buffer
 IOJOB_HEADER ends
 IOJOB_HEADER_SIZE equ sizeof(IOJOB_HEADER)
 
 IOJOB struc 4
                   IOJOB_HEADER {}
-                  SDLL_ITEM   {}            ;Linked list to hold buffers together
+                  SDLL_ITEM   {}            ; Linked list to hold buffers together
   WSABuf          WSABUF      {}
-  DataBuffer      BYTE        0 dup(?)      ;The data buffer is placed here
-IOJOB ends                                  ;  Minimal size of the buffer must
-PIOJOB typedef ptr IOJOB                    ;  be sizeof ACCEPT_DATA
+  DataBuffer      BYTE        0 dup(?)      ; The data buffer is placed here
+IOJOB ends                                  ;   Minimal size of the buffer must
+PIOJOB typedef ptr IOJOB                    ;   be sizeof ACCEPT_DATA
 
-;IOJOB databuffer structure for an IOJOB_ACCEPT operation
+; IOJOB databuffer structure for an IOJOB_ACCEPT operation
 ACCEPT_DATA struct 4
-  LocalAddr       BYTE        (sizeof(NETCOMADDR) + 16) dup(?)   ;16 BYTEs added, see AcceptEx
-  RemoteAddr      BYTE        (sizeof(NETCOMADDR) + 16) dup(?)   ;  documentation
+  LocalAddr       BYTE        (sizeof(NETCOMADDR) + 16) dup(?)   ; 16 BYTEs added, see AcceptEx
+  RemoteAddr      BYTE        (sizeof(NETCOMADDR) + 16) dup(?)   ;   documentation
   pListener       PLISTENER   ?
   pConnection     POINTER     ?
 ACCEPT_DATA ends
 
-;Maximum Transmission Unit (MTU) of network hardware in BYTEs
+; Maximum Transmission Unit (MTU) of network hardware in BYTEs
 MTU_ETHERNET                  equ   1500
 MTU_ETHERNET_JUMBO            equ   9000
 MTU_WIFI_80211                equ   2312
@@ -242,11 +285,11 @@ MTU_ISDN                      equ   576
 MTU_X25                       equ   576
 MTU_HYPERCHANNEL              equ   65535
 
-;Maximum Segment Size (MSS) in BYTEs => Application Payload.
-;This value can be further reduced if some socket options are enabled.
-;Depending on the physical route of the connection, the effective segment size may even be lower.
-MSS_ETHERNET_IPV4             equ   MTU_ETHERNET - 40   ;20 Bytes TCP-Header + 20 Bytes IP-Header
-MSS_ETHERNET_IPV6             equ   MTU_ETHERNET - 60   ;40 Bytes TCP-Header + 20 Bytes IP-Header
+; Maximum Segment Size (MSS) in BYTEs => Application Payload.
+; This value can be further reduced if some socket options are enabled.
+; Depending on the physical route of the connection, the effective segment size may even be lower.
+MSS_ETHERNET_IPV4             equ   MTU_ETHERNET - 40   ; 20 Bytes TCP-Header + 20 Bytes IP-Header
+MSS_ETHERNET_IPV6             equ   MTU_ETHERNET - 60   ; 40 Bytes TCP-Header + 20 Bytes IP-Header
 
 if INTERNET_PROTOCOL_VERSION eq 4
   MSS_ETHERNET_IPVX   equ   MSS_ETHERNET_IPV4
@@ -261,9 +304,17 @@ endif
 ; + 4 bytes Ethernet FCS (depends on capture method)
 ; = 1504 bytes captured
 
-COMPLETION_KEY_VOID           equ   -1      ;Used to purge the connection
+COMPLETION_KEY_VOID           equ   -1      ; Used to purge the connection
 COMPLETION_KEY_KILL_WORKER    equ   -2
 COMPLETION_KEY_SOCK_ACCEPTED  equ   -3
+COMPLETION_KEY_DISCONNECTED   equ   -4      ; Async OnDisconnected via IOCP
+COMPLETION_KEY_CLOSED         equ   -5      ; Async OnClosed via IOCP
+
+; NetComEngine.ConnectionsApply actions
+NCE_APPLY_CLOSE               equ   0
+NCE_APPLY_DESTROY             equ   1
+NCE_APPLY_DISCONNECT          equ   2
+NCE_APPLY_MAX_PASSES          equ   100     ; Passes (10 ms apart) while connections are busy
 
 AcceptEx proto WIN_STD_CALL_CONV :SOCKET,:SOCKET,:PVOID,:DWORD,:DWORD,:DWORD,:LPDWORD,:LPOVERLAPPED
 TYPE_CONNECTEX typedef proto :HANDLE, :POINTER, :DWORD, :POINTER, :DWORD, :POINTER, :LPOVERLAPPED
@@ -290,7 +341,7 @@ IP_ADAPTER_UNICAST_ADDRESS struct
   PreferredLifetime     DWORD     ?
   LeaseLifetime         DWORD     ?
   OnLinkPrefixLength    BYTE      ?
-  _pad                  BYTE      3 dup(?)  ;Alignment
+  _pad                  BYTE      3 dup(?)  ; Alignment
 IP_ADAPTER_UNICAST_ADDRESS ends
 
 IP_ADAPTER_ADDRESSES struct
@@ -331,11 +382,11 @@ IF_MAX_PHYS_ADDRESS_LENGTH equ  32
 
 MIB_IPNET_ROW2 struct 4
   Address               SOCKADDR_INET <>
-  InterfaceIndex        DWORD     ?         ;NET_IFINDEX
+  InterfaceIndex        DWORD     ?         ; NET_IFINDEX
   InterfaceLuid         LUID      <>
   PhysicalAddress       UCHAR IF_MAX_PHYS_ADDRESS_LENGTH dup (?)
   PhysicalAddressLength ULONG     ?
-  State                 SDWORD    ?         ;NL_NEIGHBOR_STATE
+  State                 SDWORD    ?         ; NL_NEIGHBOR_STATE
   union
     struct
       IsRouter          BOOLEAN   ?
@@ -352,7 +403,7 @@ PMIB_IPNET_ROW2 typedef ptr MIB_IPNET_ROW2
 
 MIB_IPNET_TABLE2 struct
   NumEntries            DWORD     ?
-                        DWORD     ?         ;Alignment 32/64-bit
+                        DWORD     ?         ; Alignment 32/64-bit
   Table                 MIB_IPNET_ROW2 0 dup(<>)
 MIB_IPNET_TABLE2 ends
 PMIB_IPNET_TABLE2 typedef ptr MIB_IPNET_TABLE2
@@ -375,11 +426,10 @@ $htonl macro Port
 endm
 
 
-DEFAULT_LISTENING_PORT  equ $htons(25773)
-
-;Defaults (can be changed at runtime via your UI/init paths)
+; Defaults (can be changed at runtime via your UI/init paths)
 TX_HIGH_WM_DEFAULT      equ 1024
 TX_LOW_WM_DEFAULT       equ 512
+RCV_LIMIT_DEFAULT       equ 1024*1024           ; Max. unconsumed received BYTEs per connection
 
 ; --------------------------------------------------------------------------------------------------
 ; Object:  NetComIOJobPool
@@ -395,8 +445,8 @@ Object NetComIOJobPool, NetComIOJobPoolID, DataPool
   RedefineMethod  Reset
   VirtualMethod   ResetIOJob,         PIOJOB, WORD
 
-  DefineVariable  dBufferSize,        DWORD,            0     ;Payload size of each Item in BYTEs
-  DefineVariable  dCount,             DWORD,            0     ;Control value
+  DefineVariable  dBufferSize,        DWORD,            0     ; Payload size of each Item in BYTEs
+  DefineVariable  dCount,             DWORD,            0     ; Control value
   DefineVariable  CritSect,           CRITICAL_SECTION, {}
 ObjectEnd
 
@@ -406,25 +456,28 @@ ObjectEnd
 
 Object NetComConnection, NetComConnectionID, Primer
   VirtualMethod   Admit,              DWORD
-  VirtualMethod   Close,              DWORD                   ;Graceful/Abortive disconnection
-  VirtualMethod   Disconnect,         DWORD                   ;Gracefull disconnect one or both directions
+  VirtualMethod   Close,              DWORD                   ; Graceful/Abortive disconnection
+  VirtualMethod   Disconnect,         DWORD                   ; Gracefull disconnect one or both directions
   RedefineMethod  Done
-  RedefineMethod  Init,               POINTER, POINTER        ;-> Owner, -> NetComProtocol
-  VirtualMethod   HandleProtocolCmd,  DWORD                   ;Command
+  RedefineMethod  Init,               POINTER, POINTER        ; -> Owner, -> NetComProtocol
+  VirtualMethod   HandleProtocolCmd,  DWORD                   ; Command
   VirtualMethod   FreeRessources
 
   VirtualMethod   QueueDestroy
+  StaticMethod    ReadyToDestroy?                       ; Destruction check (CritSect held)
+  StaticMethod    NewPartner,         POINTER           ; -> Protocol; shares this CritSect
+  StaticMethod    CheckSndQueueLow                      ; Protocol.OnSendQueueLow when drained
 
   ;Methods to place IO socket jobs or messages on the IOCP queue
-  VirtualMethod   QueueAccept,        PLISTENER               ;-> Listener
-  VirtualMethod   QueueConnect,       PNETCOMADDR, PNETCOMADDR;-> RemoteAddr, -> LocalAddr
+  VirtualMethod   QueueAccept,        PLISTENER               ; -> Listener
+  VirtualMethod   QueueConnect,       PNETCOMADDR, PNETCOMADDR; -> RemoteAddr, -> LocalAddr
   VirtualMethod   QueueReceive
-  VirtualMethod   QueueSend,          POINTER, DWORD          ;-> Data, Size
+  VirtualMethod   QueueSend,          POINTER, DWORD          ; -> Data, Size
 
   ;Methods to marshal completion notifications
   VirtualMethod   OnAccepted,         PIOJOB
   VirtualMethod   OnConnected,        PIOJOB
-  VirtualMethod   OnError,            PIOJOB, DWORD           ;-> IOJob, dError
+  VirtualMethod   OnError,            PIOJOB, DWORD           ; -> IOJob, dError
   VirtualMethod   OnReceived,         PIOJOB
   VirtualMethod   OnSent,             PIOJOB
 
@@ -432,29 +485,53 @@ Object NetComConnection, NetComConnectionID, Primer
   VirtualMethod   DoRcvIOJob,         PIOJOB
   VirtualMethod   DoSndIOJob,         PIOJOB
 
+  ; Receive limit (NetComProtocol.dMaxRcvBuffered)
+  StaticMethod    CheckRcvLimit                         ; Aborts the connection if exceeded
+
+  ; Receive flow control: while paused, no WSARecv is posted => TCP throttles the peer
+  StaticMethod    PauseReceive
+  StaticMethod    ResumeReceive
+
+  ; TLS internal helpers (not intended for external use)
+  StaticMethod    OnReceivedTLS,      PIOJOB            ; TLS state-machine for received data
+  StaticMethod    QueueSendTLS,       POINTER, DWORD    ; TLS encrypt and send
+  StaticMethod    QueueSendRaw,       POINTER, DWORD    ; Unencrypted send (non-TLS data, TLS tokens)
+  StaticMethod    FlushPendingTLS                       ; Encrypt+send data queued during handshake
+  StaticMethod    DeliverPlaintext,   POINTER, DWORD    ; Hand decrypted data to the protocol
+
   ;Networking stuff
-  DefineVariable  dFlags,             DWORD,            0
-  DefineVariable  ChainItem,          SDLL_ITEM,        {NULL, NULL} ;Link to other Connections
-  DefineVariable  dPendingIOJobs,     DWORD,            0     ;Pending IO jobs
-  DefineVariable  dCompletedIOJobs,   DWORD,            0     ;Completed IO jobs, may overflow!
-  DefineVariable  RcvIOJobChain,      SDLL_SENTINEL,    {NULL, NULL}  ;Receive IOJob chain
+  DefineVariable  dFlags,             DWORD,            0     ; NCC_xxx
+  DefineVariable  ChainItem,          SDLL_ITEM,        {NULL, NULL}  ; Link to other Connections
+  DefineVariable  dPendingIOJobs,     DWORD,            0     ; Pending IO jobs
+  DefineVariable  dCompletedIOJobs,   DWORD,            0     ; Completed IO jobs, may overflow!
+  DefineVariable  RcvIOJobChain,      SDLL_SENTINEL,    {NULL, NULL}  ; Receive IOJob chain
   DefineVariable  pProtocol,          POINTER,          NULL
   DefineVariable  hSocket,            SOCKET,           INVALID_SOCKET
-  DefineVariable  LocalAddr,          NETCOMADDR,       {AF_INETX}  ;IP + Port
-  DefineVariable  RemoteAddr,         NETCOMADDR,       {AF_INETX}  ;IP + Port
+  DefineVariable  LocalAddr,          NETCOMADDR,       {AF_INETX}    ; IP-Addr + Port
+  DefineVariable  RemoteAddr,         NETCOMADDR,       {AF_INETX}    ; IP-Addr + Port
   DefineVariable  StartTime,          FILETIME,         {}
   DefineVariable  LastTime,           FILETIME,         {}
+  DefineVariable  PauseTime,          FILETIME,         {}    ; Start of the receive pause
 
   ;Backpressure Metric
   DefineVariable  dSndHighWtrMrk,     DWORD,            TX_HIGH_WM_DEFAULT
   DefineVariable  dSndLowWtrMrk,      DWORD,            TX_LOW_WM_DEFAULT
-  DefineVariable  dSndQueuedIOJobs,   DWORD,            0     ;Total queued (in-flight + pending) IOJobs
-  DefineVariable  dRcvQueuedIOJobs,   DWORD,            0     ;Number of posted Recv operations (0/1)
+  DefineVariable  dSndQueuedIOJobs,   DWORD,            0     ; Total queued (in-flight + pending) IOJobs
+  DefineVariable  dRcvQueuedIOJobs,   DWORD,            0     ; Number of posted Recv operations (0/1)
 
   ;Management
-  DefineVariable  pData,              POINTER,          NULL  ;-> Data managed by the protocol
-  DefineVariable  CritSect,           CRITICAL_SECTION, {}
-  DefineVariable  wName,              CHRW,             28 dup(?) ;Used for DebugCenter Wnd Caption
+  DefineVariable  pTLSContext,        POINTER,          NULL  ; -> TLS_Context or NULL
+  DefineVariable  PlaintextChain,     SDLL_SENTINEL,    {NULL, NULL}  ; Decrypted data chain (TLS only)
+  DefineVariable  PendingSendChain,   SDLL_SENTINEL,    {NULL, NULL}  ; Plaintext held back until the TLS handshake is complete
+  DefineVariable  pData,              POINTER,          NULL  ; -> Data managed by the protocol
+  DefineVariable  dDisconnectError,   DWORD,            0     ; Error code for the async OnDisconnected
+  DefineVariable  dDisconnectDirection, DWORD,          0     ; Direction for the async OnDisconnected (SD_xxx)
+  DefineVariable  CritSect,           CRITICAL_SECTION, {}  ; Own CritSect (Init/Done only)
+  DefineVariable  pCritSect,          POINTER,          NULL  ; -> CritSect in use: own or lock owner's
+  DefineVariable  pLockOwner,         POINTER,          NULL  ; Partner: connection owning the CritSect
+  DefineVariable  dLockUsers,         DWORD,            0     ; Partners using the own CritSect
+  DefineVariable  dConnectionId,      DWORD,            0     ; Unique, 0 = destroyed (AcquireConnection)
+  DefineVariable  wName,              CHRW,             28 dup(?) ; Used for DebugCenter Wnd Caption
 ObjectEnd
 
 ; --------------------------------------------------------------------------------------------------
@@ -468,7 +545,7 @@ Object NetComConnectionPool, NetComConnectionPoolID, DataPool
   RedefineMethod  FreeItem,           $ObjPtr(NetComConnection)
   RedefineMethod  Reset
 
-  DefineVariable  dCount,             DWORD,            0     ;Control value
+  DefineVariable  dCount,             DWORD,            0     ; Control value
   DefineVariable  pIOJobPool,         $ObjPtr(NetComIOJobPool),  NULL
   DefineVariable  CritSect,           CRITICAL_SECTION, {}
 ObjectEnd
@@ -500,31 +577,41 @@ ObjectEnd
 
 Object NetComProtocol, NetComProtocolID, Primer
   VirtualMethod   Allocate,           $ObjPtr(NetComConnection)
-  VirtualMethod   AddToBlackList,     PNETCOMADDR             ;-> NETCOMADDR
+  VirtualMethod   AddToBlackList,     PNETCOMADDR             ; -> NETCOMADDR
   RedefineMethod  Done
-  RedefineMethod  Init,               POINTER                 ;-> Owner
+  RedefineMethod  Init,               POINTER                 ; -> Owner
   VirtualMethod   IsDataComplete?,    $ObjPtr(NetComConnection), PIOJOB
-  VirtualMethod   IsBlackListed?,     PNETCOMADDR             ;-> NETCOMADDR
+  VirtualMethod   IsBlackListed?,     PNETCOMADDR             ; -> NETCOMADDR
   VirtualMethod   OnAccepted,         $ObjPtr(NetComConnection)
   VirtualMethod   OnClosed,           $ObjPtr(NetComConnection)
   VirtualMethod   OnConnected,        $ObjPtr(NetComConnection)
   VirtualMethod   OnDisconnected,     $ObjPtr(NetComConnection), DWORD, DWORD
   VirtualMethod   OnError,            $ObjPtr(NetComConnection), PIOJOB, DWORD
+  VirtualMethod   OnHandshakeComplete,$ObjPtr(NetComConnection)
+  VirtualMethod   OnHandshakeFailed,  $ObjPtr(NetComConnection), DWORD  ; dErrorCode
+  VirtualMethod   OnConfigureTLS,     $ObjPtr(NetComConnection)         ; Return: xax -> TLS_Connection_Config or NULL
+  VirtualMethod   OnSendQueueLow,     $ObjPtr(NetComConnection)         ; Send queue drained
   VirtualMethod   OnTimeouted,        $ObjPtr(NetComConnection)
-  VirtualMethod   ProcessData,        $ObjPtr(NetComConnection), DWORD ;-> NetComConnection, Index
+  VirtualMethod   ProcessData,        $ObjPtr(NetComConnection), DWORD ; -> NetComConnection, Index
   VirtualMethod   Release,            $ObjPtr(NetComConnection)
 
-  ;If ListeningAddr is set to INADDR_ANY, the server listens on all available network interfaces
-  ;Supported service strings are listed here: %WINDIR%\system32\drivers\etc\services
-  DefineVariable  ListeningAddr,      NETCOMADDR, {AF_INETX, DEFAULT_LISTENING_PORT}
+  ; If ListeningAddr is set to INADDR_ANY, the server listens on all available network interfaces
+  ; Supported service strings are listed here: %WINDIR%\system32\drivers\etc\services
+  DefineVariable  ListeningAddr,      NETCOMADDR, {AF_INETX, %$htons(80)}
 
-  ;Timeout in msecs, 0 means no timeout
-  DefineVariable  dTimeoutAcp,        DWORD,      0           ;Accept - not implementd yet
-  DefineVariable  dTimeoutCon,        DWORD,      0           ;Connect - not implementd yet
-  DefineVariable  dTimeoutRcv,        DWORD,      0           ;Receive
-  DefineVariable  dTimeoutSnd,        DWORD,      0           ;Send - not implementd yet
+  ; Timeout in msecs, 0 means no timeout
+  DefineVariable  dTimeoutAcp,        DWORD,      0     ; Accept - not implementd yet
+  DefineVariable  dTimeoutCon,        DWORD,      0     ; Connect - not implementd yet
+  DefineVariable  dTimeoutRcv,        DWORD,      0     ; Receive
+  DefineVariable  dTimeoutSnd,        DWORD,      0     ; Send - not implementd yet
 
-  Embed BlackList, NetComAddrCollection                 ;Addr-List that are not allowed to connect
+  ; Max. number of received BYTEs per connection that the protocol has not consumed yet
+  ; (completed IOJobs in RcvIOJobChain + PlaintextChain). Exceeding it aborts the connection and
+  ; reports NCCN_RCV_LIMIT_EXCEEDED via OnError. 0 means no limit. Set it to at least the size of
+  ; the largest message the protocol has to buffer before it can consume it.
+  DefineVariable  dMaxRcvBuffered,    DWORD,      RCV_LIMIT_DEFAULT
+
+  Embed BlackList, NetComAddrCollection                 ; Addr-List that are not allowed to connect
 ObjectEnd
 
 ; --------------------------------------------------------------------------------------------------
@@ -538,9 +625,15 @@ Object NetComEngine, NetComEngineID, Primer
   VirtualMethod   ConnectionsClose
   VirtualMethod   ConnectionsDisconnect
   VirtualMethod   ConnectionsDestroy
+  StaticMethod    ConnectionsApply,   DWORD                   ; NCE_APPLY_xxx
+  StaticMethod    CreateConnection,   POINTER, POINTER        ; -> Protocol, -> lock owner or NULL
+  StaticMethod    AcquireConnection,  POINTER, DWORD          ; Application threads: validate + lock
+  StaticMethod    ReleaseConnection,  POINTER
   VirtualMethod   ConnectTo,          $ObjPtr(NetComProtocol), PNETCOMADDR, PNETCOMADDR
+  StaticMethod    DiscardConnection,  $ObjPtr(NetComConnection)
   RedefineMethod  Done
   RedefineMethod  Init,               POINTER, POINTER, DWORD, DWORD, DWORD
+  StaticMethod    LeaveConnection,    $ObjPtr(NetComConnection)
   VirtualMethod   NewConnection,      $ObjPtr(NetComProtocol)
   VirtualMethod   NewAcceptor,        PLISTENER, $ObjPtr(NetComProtocol)
   StaticMethod    WorkerJob
@@ -550,7 +643,7 @@ Object NetComEngine, NetComEngineID, Primer
   VirtualMethod   StartListening,     DWORD, $ObjPtr(NetComProtocol)
   VirtualMethod   StopListening
 
-  DefineVariable  hIOCP,              HANDLE,         0       ;IOCP HANDLE
+  DefineVariable  hIOCP,              HANDLE,         0       ; IOCP HANDLE
   DefineVariable  dWorkerCount,       DWORD,          0
   DefineVariable  pSupervisor,        POINTER,        NULL
   DefineVariable  ConnectionChain,    SDLL_SENTINEL,  {NULL, NULL}
@@ -559,11 +652,13 @@ Object NetComEngine, NetComEngineID, Primer
   DefineVariable  dRateIn,            DWORD,          0
   DefineVariable  dRateOut,           DWORD,          0
   DefineVariable  pLocalHostName,     PSTRING,        NULL
+  DefineVariable  dNextConnectionId,  DWORD,          0       ; Source of NetComConnection.dConnectionId
 
-  Embed ConnectionPool, NetComConnectionPool            ;Pool of NetComConnections
-  Embed IOJobPool,      NetComIOJobPool                 ;IOJob Pool
-  Embed Listeners,      DataCollection                  ;DataCollection of listening sockets
-  Embed Workers,        XWCollection                    ;Collection of Worker thread HANDLEs
+  Embed ConnectionPool, NetComConnectionPool            ; Pool of NetComConnections
+  Embed IOJobPool,      NetComIOJobPool                 ; IOJob Pool
+  Embed Listeners,      DataCollection                  ; DataCollection of listening sockets
+  Embed RetiredListeners, DataCollection                ; Closed listeners, released in Done
+  Embed Workers,        XWCollection                    ; Collection of Worker thread HANDLEs
 ObjectEnd
 
 ; --------------------------------------------------------------------------------------------------
@@ -574,15 +669,26 @@ SUPERVISOR_WAITHANDLECOUNT equ 2
 
 Object NetComSupervisor, NetComSupervisorID, Primer
   RedefineMethod  Done
-  RedefineMethod  Init,               POINTER                 ;-> NetComEngine
+  RedefineMethod  Init,               POINTER                 ; -> NetComEngine
   VirtualMethod   WorkerJob
 
   DefineVariable  hWorker,            HANDLE,     0
   DefineVariable  WaitHandles,        HANDLE,     SUPERVISOR_WAITHANDLECOUNT dup(0)
-  DefineVariable  dCycleTime,         DWORD,      250         ;ms
+  DefineVariable  dCycleTime,         DWORD,      250         ; ms
 
   ;Connetion inactivity timeout = 0 means no timeout
-  DefineVariable  dInactivityTimeout, DWORD,      10*10000000 ;10 seconds in 100ns units
+  DefineVariable  dInactivityTimeout, DWORD,      10*10000000 ; 10 seconds in 100ns units
+
+  ; TLS Shutdown timeout: max wait time for peer close_notify response
+  DefineVariable  dTLSShutdownTimeout, DWORD,     5*10000000  ; 5 seconds in 100ns units
+
+  ; TLS handshake timeout: max time from StartTime until the initial handshake is complete.
+  ; 0 means no timeout. Counted from StartTime, not from the last activity (slow trickle).
+  DefineVariable  dHandshakeTimeout,  DWORD,      15*10000000 ; 15 seconds in 100ns units
+
+  ; Receive pause timeout: max time a connection may stay paused (PauseReceive). A paused
+  ; connection is excluded from the inactivity timeout. 0 means no timeout.
+  DefineVariable  dRcvPauseTimeout,   DWORD,      60*10000000 ; 60 seconds in 100ns units
 ObjectEnd
 
 
@@ -599,20 +705,19 @@ DbgOutSockMessage macro WarningText:req, Error, InfoText
                       DBG_EFFECT_NORMAL, ??DbgDstWnd
 
   $$Buffersize = 1024
-  sub xsp, $$Buffersize                               ;;Reserve a buffer on the stack.
+  sub xsp, $$Buffersize                               ;; Reserve a buffer on the stack.
   if TARGET_BITNESS eq 32
-    mov edi, esp                                      ;;Get a pointer to the buffer
+    mov edi, esp                                      ;; Get a pointer to the buffer
   else
-    lea r14, [rsp + 28h]                              ;;Get a POINTER to the output buffer
+    lea r14, [rsp + 28h]                              ;; Get a POINTER to the output buffer
   endif
   invoke wsprintfA, r14, $OfsCStrA(CRLF, "WSA error code: %lit - "), Error
-  invoke StrEnd, r14
-  mov ecx, ebx
-  mov rbx, xax
-  invoke NetErr2StrA, ebx, xax, $$Buffersize - 28h    ;;Get the error message
-  mov CHRA ptr [rbx + xax - 2*sizeof(CHRA)], 0        ;;Remove last CHRLF
+  mov ecx, ebx                                        ;; Store error code in ecx
+  lea rbx, [r14 + rax]                                ;; rbx -> Append position
+  invoke NetErr2StrA, ecx, rbx, $$Buffersize - 28h    ;; Get the error message
+  mov CHRA ptr [rbx + xax - 2*sizeof(CHRA)], 0        ;; Remove last CHRLF
   invoke DbgOutTextA, r14, DbgColorWarning, DbgColorBackground, DBG_EFFECT_NORMAL, ??DbgDstWnd
-  add xsp, 1024                                       ;;Retrieve the string space
+  add xsp, 1024                                       ;; Retrieve the string space
   DbgShowTxtInfo InfoText, ??DbgDstWnd
   DbgShowSrcInfo ??DbgDstWnd
   invoke DbgOutCmd, DBG_CMD_SINGLE_LINE, DbgColorWarning, DbgColorBackground, ??DbgDstWnd
@@ -705,15 +810,15 @@ DbgNetComAddrIPV4 macro NetComAddr:req, InfoText, Dest
     DbgSaveContext TRUE, NetComAddr
     DbgSetDestWnd Dest
     $$Buffersize = 1024
-    sub xsp, $$Buffersize                               ;;Reserve a buffer on the stack.
+    sub xsp, $$Buffersize                               ;; Reserve a buffer on the stack.
     if TARGET_BITNESS eq 32
-      mov edi, esp                                      ;;Get a pointer to the buffer
+      mov edi, esp                                      ;; Get a pointer to the buffer
     else
-      lea r14, [rsp + 28h]                              ;;Get a POINTER to the output buffer
+      lea r14, [rsp + 28h]                              ;; Get a POINTER to the output buffer
     endif
     DbgOutComAddrIPV4 [xbx]
 
-    add xsp, $$Buffersize                               ;;Restore stack
+    add xsp, $$Buffersize                               ;; Restore stack
     DbgShowTxtInfo InfoText, ??DbgDstWnd
     DbgShowSrcInfo ??DbgDstWnd
     DbgLoadContext
@@ -762,15 +867,15 @@ DbgConnection macro pConnection:req, InfoText, Dest
     DbgShowSrcInfo ??DbgDstWnd
 
     $$Buffersize = 1024
-    sub xsp, $$Buffersize                               ;;Reserve a buffer on the stack.
+    sub xsp, $$Buffersize                               ;; Reserve a buffer on the stack.
     if TARGET_BITNESS eq 32
-      mov esi, esp                                      ;;Get a pointer to the buffer
+      mov esi, esp                                      ;; Get a pointer to the buffer
     else
-      lea r15, [rsp + 28h]                              ;;Get a POINTER to the output buffer
+      lea r15, [rsp + 28h]                              ;; Get a POINTER to the output buffer
     endif
 
     mov xdi, r15
-    WriteFA xdi, "Connection = ¶HXh", xbx
+    WriteFA xdi, "Connection = ùHXh", xbx
     invoke DbgOutTextA, r15, DBG_COLOR_FORE_CONNECTION, DBG_COLOR_BACK_CONNECTION, \
                         DBG_EFFECT_NEWLINE, ??DbgDstWnd
 
@@ -778,37 +883,37 @@ DbgConnection macro pConnection:req, InfoText, Dest
     lea xdi, [r15 + ??StrLen]
     xor eax, eax
     mov edx, [xbx].$Obj(NetComConnection).dFlags
-    mov xcx, 32                                         ;;Bits
+    mov xcx, 32                                         ;; Bits
   @@:
-    rcl edx, 1                                          ;;Set bit in carry flag
+    rcl edx, 1                                          ;; Set bit in carry flag
     setc al
     add al, "0"
     stosb
     loop @B
-    mov DCHRA ptr [xdi], "y"                            ;;Set "y" specifier and ZTC
+    mov DCHRA ptr [xdi], "y"                            ;; Set "y" specifier and ZTC
     invoke DbgOutTextA, r15, DBG_COLOR_FORE_CONNECTION, DBG_COLOR_BACK_CONNECTION, DBG_EFFECT_NEWLINE, ??DbgDstWnd
 
     mov xdi, r15
-    WriteFA xdi, "Pending IO-Jobs = ¶UD", [xbx].$Obj(NetComConnection).dPendingIOJobs
+    WriteFA xdi, "Pending IO-Jobs = ùUD", [xbx].$Obj(NetComConnection).dPendingIOJobs
     invoke DbgOutTextA, r15, DBG_COLOR_FORE_CONNECTION, DBG_COLOR_BACK_CONNECTION, \
                         DBG_EFFECT_NEWLINE, ??DbgDstWnd
 
     mov xdi, r15
-    WriteFA xdi, "Completed IO-Jobs = ¶UD", [xbx].$Obj(NetComConnection).dCompletedIOJobs
+    WriteFA xdi, "Completed IO-Jobs = ùUD", [xbx].$Obj(NetComConnection).dCompletedIOJobs
     invoke DbgOutTextA, r15, DBG_COLOR_FORE_CONNECTION, DBG_COLOR_BACK_CONNECTION, \
                         DBG_EFFECT_NEWLINE, ??DbgDstWnd
 ;    mov xdi, r15
-;    WriteFA xdi, "Receive last time = ¶UD seconds", [xbx].$Obj(NetComConnection).dRcvLstElpsdTime
+;    WriteFA xdi, "Receive last time = ùUD seconds", [xbx].$Obj(NetComConnection).dRcvLstElpsdTime
 ;    invoke DbgOutTextA, r15, DBG_COLOR_FORE_CONNECTION, DBG_COLOR_BACK_CONNECTION, \
 ;                        DBG_EFFECT_NEWLINE, ??DbgDstWnd
 ;
 ;    mov xdi, r15
-;    WriteFA xdi, "Protocol = ¶HXh", [xbx].$Obj(NetComConnection).pProtocol
+;    WriteFA xdi, "Protocol = ùHXh", [xbx].$Obj(NetComConnection).pProtocol
 ;    invoke DbgOutTextA, r15, DBG_COLOR_FORE_CONNECTION, DBG_COLOR_BACK_CONNECTION, \
 ;                        DBG_EFFECT_NEWLINE, ??DbgDstWnd
 
     mov xdi, r15
-    WriteFA xdi, "Socket Handle = ¶HX ", [xbx].$Obj(NetComConnection).hSocket
+    WriteFA xdi, "Socket Handle = ùHX ", [xbx].$Obj(NetComConnection).hSocket
     invoke DbgOutTextA, r15, DBG_COLOR_FORE_CONNECTION, DBG_COLOR_BACK_CONNECTION, \
                         DBG_EFFECT_NEWLINE, ??DbgDstWnd
 
@@ -821,7 +926,7 @@ DbgConnection macro pConnection:req, InfoText, Dest
     invoke DbgOutTextA, $OfsCStrA(", Remote address"), DBG_COLOR_FORE_CONNECTION, DBG_COLOR_BACK_CONNECTION, \
                         DBG_EFFECT_NEWLINE, ??DbgDstWnd
 
-    add xsp, 1024                                       ;;Retrieve the string space
+    add xsp, 1024                                       ;; Retrieve the string space
 
     DbgLoadContext
   endif
@@ -829,12 +934,23 @@ endm
 
 ; ==================================================================================================
 
-include NetComAddrCollection.inc    ;Collection for handling of NETCOMADDR structures
-include NetComProtocol.inc          ;Base object for handling of Network Events
-include NetComIOJobPool.inc         ;Object for recycling of NetComIOJob objects
-include NetComConnection.inc        ;This object represents one TCP/IP network session
-include NetComConnectionPool.inc    ;Object for recycling of NetComConnections
-include NetComEngine.inc            ;The main IOCP object, and IOCP message handler thread
+; NetCom uses TLS_Context only through instance pointers (virtual methods and data members). An
+; application that uses TLS loads TLS_Context before NetCom. Otherwise only its definition is
+; included here: no TLS code and no template ends up in the application or in NetCom.lib.
+??NetComTlsObj CatStr ??ObjPfx, <TLS_Context>
+%ifndef ??NetComTlsObj
+  ??NetComMakeTempl = MAKETEMPL                         ; VirtualObjects sets MAKETEMPL = TRUE
+  VirtualObjects TLS_Context
+  MAKETEMPL = ??NetComMakeTempl
+  ??NetComTlsDefsOnly = TRUE                            ; A later TLS_Context load reports an error
+endif
+
+include NetComAddrCollection.inc    ; Collection for handling of NETCOMADDR structures
+include NetComProtocol.inc          ; Base object for handling of Network Events
+include NetComIOJobPool.inc         ; Object for recycling of NetComIOJob objects
+include NetComConnection.inc        ; This object represents one TCP/IP network session
+include NetComConnectionPool.inc    ; Object for recycling of NetComConnections
+include NetComEngine.inc            ; The main IOCP object, and IOCP message handler thread
 include NetComSupervisor.inc        ;
 
 ; ==================================================================================================
@@ -952,39 +1068,39 @@ endif
 ;  -----------                          -----------
 ;
 ;  [CLOSED]                             [CLOSED]
-;     ¶                                    ¶
-;     ¶ socket()                           ¶ socket()
-;     v                                    ¶ bind()
-;  [CREATED]                               ¶ listen()
-;     ¶                                    V
-;     ¶ Associate with IOCP             [LISTENING]
-;     v                                    ¶
-;  [IOCP-BOUND]                            ¶ Associate listen socket with IOCP
-;     ¶                                    V
-;     ¶ ConnectEx()                     [ACCEPTING]
-;     ¶  (pending)                         ¶
-;     v                                    ¶ AcceptEx()
-;  [CONNECTING]                            ¶  (pending)
-;     ¶                                    V
-;     ¶ IOCP completion                 [ACCEPTED]
-;     ¶  (success)                         ¶
-;     V                                    ¶ IOCP completion
-;  [CONNECTED]                             ¶
-;     ¶                                    ¶ setsockopt(SO_UPDATE_ACCEPT_CONTEXT)
-;     ¶ Post WSARecv()                     V
-;     ¶ Post WSASend()                  [CONNECTED]
-;     V                                    ¶
-;  [ACTIVE I/O]                            ¶ Post WSARecv()
-;     ¶                                    ¶ Post WSASend()
-;     ¶ shutdown(SD_SEND)                  V
+;     ù                                    ù
+;     ù socket()                           ù socket()
+;     v                                    ù bind()
+;  [CREATED]                               ù listen()
+;     ù                                    V
+;     ù Associate with IOCP             [LISTENING]
+;     v                                    ù
+;  [IOCP-BOUND]                            ù Associate listen socket with IOCP
+;     ù                                    V
+;     ù ConnectEx()                     [ACCEPTING]
+;     ù  (pending)                         ù
+;     v                                    ù AcceptEx()
+;  [CONNECTING]                            ù  (pending)
+;     ù                                    V
+;     ù IOCP completion                 [ACCEPTED]
+;     ù  (success)                         ù
+;     V                                    ù IOCP completion
+;  [CONNECTED]                             ù
+;     ù                                    ù setsockopt(SO_UPDATE_ACCEPT_CONTEXT)
+;     ù Post WSARecv()                     V
+;     ù Post WSASend()                  [CONNECTED]
+;     V                                    ù
+;  [ACTIVE I/O]                            ù Post WSARecv()
+;     ù                                    ù Post WSASend()
+;     ù shutdown(SD_SEND)                  V
 ;     V                                 [ACTIVE I/O]
-;  [HALF-CLOSED]                           ¶
-;     ¶                                    ¶ recv == 0
-;     ¶ recv returns 0                     V
+;  [HALF-CLOSED]                           ù
+;     ù                                    ù recv == 0
+;     ù recv returns 0                     V
 ;     V                                 [PEER-CLOSED]
-;  [CLOSING]                               ¶
-;     ¶                                    ¶ closesocket()
-;     ¶ closesocket()                      ¶
+;  [CLOSING]                               ù
+;     ù                                    ù closesocket()
+;     ù closesocket()                      ù
 ;     V                                    V
 ;  [CLOSED]                             [CLOSED]
 ;
