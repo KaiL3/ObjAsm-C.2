@@ -60,7 +60,9 @@ SSPI-allocated).
   `QueryContextAttributesA(STREAM_SIZES)` -> `AllocateBuffers` (grows buffers, keeps content) ->
   `dMaxMessageSize` -> DATA -> `OnHandshakeComplete` (first time only).
 - `SEC_I_INCOMPLETE_CREDENTIALS` (client): one attempt: get cert from `pClientCertProvider`,
-  re-acquire credentials with it, retry ISC with the same input.
+  re-acquire credentials with it, retry ISC with the same input. Without a provider or a
+  certificate, retry ISC with the current credentials (empty certificate list, the server decides;
+  O43). A second INCOMPLETE_CREDENTIALS fails the handshake.
 - `SEC_E_INCOMPLETE_MESSAGE`: free token, keep buffer unchanged, wait for more data.
 - Anything else: send the alert token if any, `dLastError = status`, `@@HandshakeFailed`.
 

@@ -833,5 +833,5 @@ Relevante Berührungspunkte:
 * `Help/NetCom/DE/Proposals/` — Designvorschläge für zukünftige Funktionen
 * `Help/NetCom/DE/API.adoc` — API-Referenz
 * `Help/NetCom/EN/` — englische Fassung aller Dokumente
-* `.claude/skills/objasm-tls/references/known-issues.md` — Review-Log (Findings O1–O44, Status)
+* `.claude/skills/objasm-tls/references/known-issues.md` — Review-Log (Findings O1–O45, Status)
 * `.claude/skills/objasm-tls/scripts/nettest/` — Laufzeittests (Last, Shutdown, SRPS, Truncation)
