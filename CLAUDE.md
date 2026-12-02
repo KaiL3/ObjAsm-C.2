@@ -60,6 +60,13 @@ Libraries:
 There is no unit-test framework. Verification = clean build of the affected library variants plus
 running the relevant program in `Projects/X` (for NetCom/TLS: Core Test client/server, Stress Test).
 
+Hygiene checks (GitHub Action `.github/workflows/hygiene.yml` on push and pull request; run them
+locally before pushing): `bash .github/scripts/hygiene.sh <base> <head>`, e.g. `origin/TLS HEAD`.
+They check the encoding of single-byte sources (no UTF-8, no BOM), key material, built artefacts,
+the object lists and IDs, version lines of changed `Code/Objects/*.inc`, the NetCom/TLS changelog
+and the DE/EN documents. Escape markers in a commit message: `[no-version]`, `[no-changelog]`,
+`[allow-binaries]` - only when the rule really does not apply.
+
 ## Code rules
 
 - Sources are CRLF and single-byte (ASCII/CP1252, some headers contain box-drawing bytes). Never
