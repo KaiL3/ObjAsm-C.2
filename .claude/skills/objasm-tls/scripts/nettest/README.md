@@ -69,3 +69,16 @@ analysis). It can be reused for other targets.
 | TLS half-close (4 cases, 2026-11-29) | all pass: 400 of 400 messages (before the fix 200), FIN only TLS_TRUNCATED, inactivity close_notify reaches the client (before: RST) |
 | TLS mutual auth with own validator (6 cases, 2026-11-29) | all pass: identity handed over via `pConnection.pData`, no client certificate 8009030Eh (SEC_E_NO_CREDENTIALS), other / invalid thumbprint 80070005h, validator not called without mutual auth |
 | SRPS inactivity timeout 3 s / 5 s | idle connection closed after 3.23 s / 5.14 s |
+| Rerun 2026-12-03 after O7, O42, O43, O45 (TLS_SChannelContext C.2.8, NetComConnection C.1.7) | SRPS 4 x 50 MB 0.84 s (476 MB/s), SRPS CPU 2.0 s, max 24 connections / 89 IOJobs; slow readers 4 x 20 MB, 16 KB per 5 ms complete in 19.8 s, no stall; Stop + close exit code 0 after 0.5 s; inactivity timeout 3 s closed after 3.20 s; shutdown 0.6 s, garbage 0.04 s, `nettest.ps1 -Mode tls` A-D pass, truncation 6/6, half-close 4/4, mutual auth 6/6 |
+
+TLS 1.3 on Windows 10 (2026-12-03): SChannel negotiates TLS 1.2 only. `openssl s_server -msg`
+labels the received ClientHello "TLS 1.3" (OpenSSL's label, not the negotiated version); with
+TLS 1.2 and 1.3 allowed the ServerHello is TLS 1.2, `curl --tlsv1.3` (Schannel) fails in
+AcquireCredentialsHandle with SEC_E_ALGORITHM_MISMATCH, and `s_server -tls1_3` answers the
+ObjAsm / curl client with protocol_version. TLS 1.3 tests (O2) need Windows 11 / Server 2022.
+
+**Driving openssl in tests:** with a redirected stdin, `s_server` / `s_client` block on stdin on
+Windows and read the socket only after the next input line, and .NET Framework writes a UTF-8 BOM
+into a redirected stdin at once (sent as 3 bytes of data). For interactive commands (`r`, `R`)
+run `s_server` in its own hidden console and type the keys with `WriteConsoleInput`
+(known-issues O44).
