@@ -56,9 +56,14 @@ A zero-byte receive (FIN) is handled in `OnReceived` itself (see 7).
 Input = whole reassembly buffer. Two SecBuffers in (`TOKEN`, `EMPTY` for EXTRA), one out (`TOKEN`,
 SSPI-allocated).
 - `SEC_I_CONTINUE_NEEDED`: send token, `KeepExtra` (moves unconsumed tail to buffer start).
-- `SEC_E_OK`: send token, `KeepExtra`, then `@@HandshakeComplete`: `ValidatePeer` ->
-  `QueryContextAttributesA(STREAM_SIZES)` -> `AllocateBuffers` (grows buffers, keeps content) ->
-  `dMaxMessageSize` -> DATA -> `OnHandshakeComplete` (first time only).
+- `SEC_E_OK`: send token, `KeepExtra`, then `@@HandshakeComplete`: `ValidatePeer` (failure:
+  `SendValidationAlert` = fatal alert via `GenerateControlToken(SCHANNEL_ALERT_TOKEN)`, O45) ->
+  `QueryContextAttributesA(STREAM_SIZES)` -> CONNECTION_INFO (`dNegotiatedProtocol`) ->
+  `AllocateBuffers` (grows buffers, keeps content) -> `dMaxMessageSize` -> DATA ->
+  `OnHandshakeComplete` (first time only).
+- Renegotiation input (TLS 1.2, O42): `ClassifyHandshakeData` limits the ISC/ASC input to the
+  records in front of the first application data record (content type 23); `KeepExtra` keeps
+  unconsumed input AND the data behind the input (assumes pData = reassembly buffer start).
 - `SEC_I_INCOMPLETE_CREDENTIALS` (client): one attempt: get cert from `pClientCertProvider`,
   re-acquire credentials with it, retry ISC with the same input. Without a provider or a
   certificate, retry ISC with the current credentials (empty certificate list, the server decides;
@@ -75,7 +80,13 @@ SSPI-allocated).
 - `SEC_E_OK`: plaintext pointer/size into the buffer; EXTRA remembered in `pDeferredExtra`.
 - `SEC_E_INCOMPLETE_MESSAGE`: 0 bytes, OK.
 - `SEC_I_RENEGOTIATE`: state HANDSHAKE, EXTRA shifted to the front; `OnReceivedTLS` calls
-  `ProcessHandshakeData` once even with 0 bytes.
+  `ProcessHandshakeData` once even with 0 bytes. SChannel facts (measured 2026-12-02, Win10):
+  from SEC_I_RENEGOTIATE on, DecryptMessage returns SEC_E_CONTEXT_EXPIRED (80090317) for every
+  record, also if ISC is never called (a HelloRequest cannot be ignored); ISC swallows an
+  application data record (CONTINUE_NEEDED, no output, no EXTRA/DATA in 4 input buffers) and
+  DecryptMessage never returns it later. So `OnReceivedTLS` (HandshakeLoop / AfterHandshakeStep)
+  ends the connection with OnError(TLS_RENEGOTIATION_DATA_LOST) + QueueDestroy + Close(TRUE) when
+  `ClassifyHandshakeData` reports TLS_HSDATA_APPDATA. Not for TLS 1.3 (outer type always 23).
 - `SEC_I_CONTEXT_EXPIRED`: state SHUTDOWN.
 - Error: state ERROR, `TLS_DECRYPT_ERROR` -> `OnError` + `Disconnect(SD_BOTH)`.
 

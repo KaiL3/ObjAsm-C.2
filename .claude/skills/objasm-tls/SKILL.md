@@ -203,6 +203,11 @@ renegotiation tests (known-issues O44).
   close_notify, so TLS_TRUNCATED is normal for them; it matters for protocols framed by the close.
   `111111144` TLS_SHUTDOWN_FAILED = our close_notify could not be generated/queued
   (`TLS_SChannelContext.Shutdown`), Disconnect fell back to a plain TCP shutdown.
+  `111111145` TLS_RENEGOTIATION_DATA_LOST = the peer sent application data during a TLS 1.2
+  renegotiation, which SChannel cannot deliver (O42). A fatal alert of the peer (e.g. after it
+  rejected our certificate) arrives as TLS_DECRYPT_ERROR with dLastError `80090326`
+  SEC_E_ILLEGAL_MESSAGE. Do not `Close, TRUE` in OnHandshakeFailed: the RST discards our alert
+  (O45).
 - Shutdown semantics (since O1/O19, 2026-11-29): after our close_notify (`NCC_TLS_SHUTDOWN_PENDING`)
   the peer's data is still decrypted and delivered until its close_notify
   (`TLS_Context.bCloseNotifyReceived`); after the peer's close_notify everything is ignored.
