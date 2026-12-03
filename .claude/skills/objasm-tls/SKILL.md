@@ -89,8 +89,10 @@ NetCom does **not** create or free TLS contexts. In the protocol object:
   code** (and free what Allocate already allocated): the connection is then discarded. Returning 0
   without a context runs the connection in plaintext (O16).
 - `OnConfigureTLS(pConn)`: return a shared `TLS_Connection_Config` (or NULL for context defaults).
-  The config must **outlive every connection**: the context stores the cipher-suite pointer, it
-  does not copy it, and credentials may be re-acquired later.
+  Validator and certificate providers must **outlive every connection**: the context references
+  them and credentials may be (re-)acquired later. Target name and cipher suites are copied into
+  the context (since O6, TLS_Context C.2.7); keep the config together with validator/providers
+  until `Protocol.Done` anyway.
 - Server: set a `TLS_ServerCertProvider` (config or context); client: `SetTargetName` for SNI and
   hostname validation (otherwise the handshake fails closed while `bVerifyServerName` is TRUE).
 - Read received plaintext from **`[pConn].PlaintextChain`**, not `RcvIOJobChain` (that one holds
@@ -207,7 +209,10 @@ renegotiation tests (known-issues O44).
   renegotiation, which SChannel cannot deliver (O42). A fatal alert of the peer (e.g. after it
   rejected our certificate) arrives as TLS_DECRYPT_ERROR with dLastError `80090326`
   SEC_E_ILLEGAL_MESSAGE. Do not `Close, TRUE` in OnHandshakeFailed: the RST discards our alert
-  (O45).
+  (O45). `111111146` (`069F6BEAh`) TLS_RECORD_OVERFLOW = a record longer than the reassembly
+  buffer (OnHandshakeFailed; after the handshake TLS_DECRYPT_ERROR with this dLastError, O4).
+  `111111140` TLS_BUFFER_ALLOC_FAILED also means "cipher suite restriction could not be copied"
+  (fail closed, O6).
 - Shutdown semantics (since O1/O19, 2026-11-29): after our close_notify (`NCC_TLS_SHUTDOWN_PENDING`)
   the peer's data is still decrypted and delivered until its close_notify
   (`TLS_Context.bCloseNotifyReceived`); after the peer's close_notify everything is ignored.

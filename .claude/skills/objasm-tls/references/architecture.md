@@ -68,7 +68,12 @@ SSPI-allocated).
   re-acquire credentials with it, retry ISC with the same input. Without a provider or a
   certificate, retry ISC with the current credentials (empty certificate list, the server decides;
   O43). A second INCOMPLETE_CREDENTIALS fails the handshake.
-- `SEC_E_INCOMPLETE_MESSAGE`: free token, keep buffer unchanged, wait for more data.
+- `SEC_E_INCOMPLETE_MESSAGE`: free token, keep buffer unchanged, wait for more data - unless
+  `CheckIncompleteRecord` finds that the first incomplete record cannot fit into the reassembly
+  buffer (or the buffer is full): then fail with TLS_RECORD_OVERFLOW (O4). SChannel consumes
+  complete records one by one, also mid-message (24 KB Certificate message OK with the 18437-byte
+  buffer); its own limit for fragmented handshake messages lies between 24 and 42 KB
+  (`SEC_E_ILLEGAL_MESSAGE`, registry `Messaging\MessageLimit*`).
 - Anything else: send the alert token if any, `dLastError = status`, `@@HandshakeFailed`.
 
 `OnReceivedTLS` repeats the step while it consumes data; when the state becomes DATA it calls
@@ -78,7 +83,8 @@ SSPI-allocated).
 
 `Decrypt` (4 SecBuffers: DATA + 3 EMPTY) on the reassembly buffer:
 - `SEC_E_OK`: plaintext pointer/size into the buffer; EXTRA remembered in `pDeferredExtra`.
-- `SEC_E_INCOMPLETE_MESSAGE`: 0 bytes, OK.
+- `SEC_E_INCOMPLETE_MESSAGE`: 0 bytes, OK (record overflow: TLS_DECRYPT_ERROR, dLastError =
+  TLS_RECORD_OVERFLOW, see above).
 - `SEC_I_RENEGOTIATE`: state HANDSHAKE, EXTRA shifted to the front; `OnReceivedTLS` calls
   `ProcessHandshakeData` once even with 0 bytes. SChannel facts (measured 2026-12-02, Win10):
   from SEC_I_RENEGOTIATE on, DecryptMessage returns SEC_E_CONTEXT_EXPIRED (80090317) for every
