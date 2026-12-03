@@ -17,7 +17,7 @@ receive/send code - most past bugs were ordering, buffer-ownership or state-tran
 |---|---|
 | `TLS_Context.inc` | Abstract base (Primer): state constants `TLS_STATE_*`, search constants, TLS error codes (`AddErrMsg`, base 111111130), `SP_PROT_*` fallbacks, config setters, abstract `ApplyConfig(pConfig)`, shared reassembly-buffer fields |
 | `TLS_SChannelContext.inc/.asm` | SChannel implementation: credentials, ISC/ASC handshake, Encrypt/Decrypt, shutdown, peer validation, buffers, `ApplyConfig` (reads the `TLS_Connection_Config`) |
-| `TLS_Connection_Config.inc` | Shareable config container (target name, protocols, cipher ALG_IDs, validator, providers, verify-name, mutual auth). Own library; NetCom does not use it (it passes the `OnConfigureTLS` pointer to `TLS_Context.ApplyConfig`) |
+| `TLS_Connection_Config.inc` | Shareable, thread-safe config container (target name, protocols, cipher ALG_IDs, validator, providers, verify-name, mutual auth). SRWLOCK: setters exclusive, `LockRead`/`UnlockRead` shared (not recursive); no getters for the owned target name / cipher array (O18). Own library; NetCom does not use it (it passes the `OnConfigureTLS` pointer to `TLS_Context.ApplyConfig`) |
 | `TLS_CertValidator.inc` | Abstract validator (extension point for own policies): `Validate(pCert, pszServerNameA)`, `ValidateClient(pCert)`; `ValidateEx(pCert, pszServerNameA, pTLSContext, pConnection)` / `ValidateClientEx(pCert, pTLSContext, pConnection)` are what `ValidatePeer` calls, their base implementations forward to the short ones. Rules for own validators in the object header |
 | `TLS_DefaultCertValidator.inc` | CertGetCertificateChain + CERT_CHAIN_POLICY_SSL, EKU check, hostname check, fail closed, **no revocation check** |
 | `TLS_CertProvider.inc` | Shared store lookup `FindCert` (subject / thumbprint / serial; verifies private key) |
@@ -92,7 +92,11 @@ NetCom does **not** create or free TLS contexts. In the protocol object:
   Validator and certificate providers must **outlive every connection**: the context references
   them and credentials may be (re-)acquired later. Target name and cipher suites are copied into
   the context (since O6, TLS_Context C.2.7); keep the config together with validator/providers
-  until `Protocol.Done` anyway.
+  until `Protocol.Done` anyway. The setters may run while workers call `ApplyConfig` (SRWLOCK
+  since TLS_Connection_Config C.2.3, O18); a change applies to connections set up afterwards, a
+  validator/provider replaced by a setter must still outlive the connections that use it. Code
+  that reads `pTargetName` / `pCipherSuites` directly must do it between `LockRead` and
+  `UnlockRead` and copy what it needs.
 - Server: set a `TLS_ServerCertProvider` (config or context); client: `SetTargetName` for SNI and
   hostname validation (otherwise the handshake fails closed while `bVerifyServerName` is TRUE).
 - Read received plaintext from **`[pConn].PlaintextChain`**, not `RcvIOJobChain` (that one holds
@@ -192,7 +196,8 @@ renegotiation tests (known-issues O44).
 ## Debugging
 
 - `dLastError` keeps the original SECURITY_STATUS/HRESULT; `TranslateError` maps common codes
-  (strings are ANSI `db`). `OnHandshakeFailed(pConn, dLastError)` receives it too.
+  (CHR strings via `CStr`, ANSI or WIDE like the build; O10). `OnHandshakeFailed(pConn, dLastError)`
+  receives it too.
 - `OnReceivedTLS` already has `DbgDec eax, "TLS State"` / `"DATA: ResBuf"` probes.
 - Frequent codes: `80090318` SEC_E_INCOMPLETE_MESSAGE (need more data), `80090331`
   SEC_E_ALGORITHM_MISMATCH (protocol/cipher), `80090325` untrusted root, `800B010F` CN mismatch,
