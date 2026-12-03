@@ -212,7 +212,15 @@ renegotiation tests (known-issues O44).
   (O45). `111111146` (`069F6BEAh`) TLS_RECORD_OVERFLOW = a record longer than the reassembly
   buffer (OnHandshakeFailed; after the handshake TLS_DECRYPT_ERROR with this dLastError, O4).
   `111111140` TLS_BUFFER_ALLOC_FAILED also means "cipher suite restriction could not be copied"
-  (fail closed, O6).
+  (fail closed, O6). A WSA code (e.g. 10054) in OnHandshakeFailed = transport error during the
+  initial handshake (first send/receive error only, NetComConnection.OnError, O46).
+- ASC that rejects the ClientHello (80090331) returns **no** alert token (cbBuffer 0, no
+  ASC_RET_EXTENDED_ERROR); `SendRejectAlert` writes the 7-byte alert record in clear
+  (protocol_version 70 / handshake_failure 40). Our client sees a peer's alert in ISC as 80090326.
+- **closesocket with a pending overlapped receive sends an RST** and the peer loses unread data
+  (measured 2026-12-03, `scratch o46/rsttest.ps1`). NetCom keeps one WSARecv outstanding, so
+  `Close(FALSE)` calls `shutdown(SD_SEND)` first (NetComConnection C.1.8). Never rely on a bare
+  closesocket being graceful.
 - Shutdown semantics (since O1/O19, 2026-11-29): after our close_notify (`NCC_TLS_SHUTDOWN_PENDING`)
   the peer's data is still decrypted and delivered until its close_notify
   (`TLS_Context.bCloseNotifyReceived`); after the peer's close_notify everything is ignored.

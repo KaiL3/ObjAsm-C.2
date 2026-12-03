@@ -131,7 +131,10 @@ Tokens (`SendToken`) go through `QueueSendRaw`, which stops early when `NCC_SND_
 - **FIN without close_notify** (truncation): `shutdown(SD_SEND)` + DISCONNECTED with
   `dDisconnectError = TLS_TRUNCATED` (OnDisconnected `dResult`), only if nothing was posted before.
   During the initial handshake (`bHandshakeDone == FALSE`, state NONE/HANDSHAKE) additionally
-  `OnHandshakeFailed` + `OnError(NULL)` with TLS_TRUNCATED and QueueDestroy + Close. With
+  `OnHandshakeFailed` + `OnError(NULL)` with TLS_TRUNCATED and QueueDestroy + Close (skipped
+  if a send/receive error was reported before: NCE_SEND/NCE_RECEIVE). A send/receive error in
+  that phase: `NetComConnection.OnError` calls `OnHandshakeFailed(WSA code)` before the protocol's
+  OnError, only for the first error (NCE_SEND/NCE_RECEIVE still clear, O46). With
   `NCC_SHUTDOWN_SND_LOCAL` set the sequence is already complete; after our own close_notify
   (`NCC_TLS_SHUTDOWN_PENDING`) a FIN answer is TLS_TRUNCATED too (direction SD_SEND).
 - Supervisor inactivity timeout: `Disconnect(SD_SEND)` + `QueueDestroy`; `Close(TRUE)` only if no
