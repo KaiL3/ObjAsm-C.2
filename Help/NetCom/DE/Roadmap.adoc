@@ -33,6 +33,7 @@ Die Kennungen `Oxx` sind die Nummern der Befunde aus den Code-Reviews der NetCom
 | O37 | Handle-Modell: Verbindungen nur über die ID | Offen | <<o37>>
 | –   | Thread-sichere UI-Benachrichtigungen | Idee | <<ui>>
 | O2  | TLS 1.3 mit `SCH_CREDENTIALS` | Prüfen | <<o2>>
+| O46 | Kein Alert, wenn der Server den ClientHello ablehnt | Prüfen | <<o46>>
 | O8  | Keine Sperrprüfung (Revocation) | Idee | <<o8>>
 | O18 | Geteilte `TLS_Connection_Config` ohne Synchronisierung | Offen | <<o18>>
 | O20 | Zertifikatsauswahl im Store | Offen | <<o20>>
@@ -129,6 +130,22 @@ Windows 10 hat kein TLS 1.3 in SChannel, dort ist es nicht prüfbar.
 Vorgesehen: Test unter Windows 11 / Server 2022; Umstellung auf `SCH_CREDENTIALS`
 (`SCH_CREDENTIALS_VERSION` 5, `pTlsParameters->grbitDisabledProtocols`). Die Cipher-Einschränkung
 geht dann über `TLS_PARAMETERS` / `CRYPTO_SETTINGS`.
+
+[[o46]]
+=== O46 – Kein Alert, wenn der Server den ClientHello ablehnt (Prüfen, niedrig)
+
+Lehnt `AcceptSecurityContext` den ClientHello ab, z.B. mit `SEC_E_ALGORITHM_MISMATCH` (`80090331`,
+kein gemeinsamer Cipher oder kein gemeinsames Protokoll), erhält die Gegenstelle keinen Alert:
+unser Client meldet über `OnError` den Empfangsfehler 10054 (Verbindung zurückgesetzt) und danach
+`OnDisconnected`, ohne `OnHandshakeFailed`. Gesehen bei den O6-Tests (Server auf AES-128, Client
+auf AES-256 eingeschränkt). Der Server übergibt das Ausgabe-Token von ASC bereits an `SendToken`,
+und der TLS-Test-Server schließt in `OnHandshakeFailed` geordnet.
+
+Zu prüfen: ob ASC hier überhaupt ein Alert-Token liefert (`ASC_REQ_EXTENDED_ERROR`) und woher der
+Reset kommt (z.B. Schließen des Sockets mit ungelesenen Empfangsdaten). Vorgesehen: einen fatalen
+Alert senden (`handshake_failure` 40, `protocol_version` 70), notfalls wie bei O45 mit
+`ApplyControlToken` erzeugt. Ebenfalls zu prüfen: ein Reset während des Handshakes erreicht die
+Anwendung nur als `OnError` (WSA-Fehler), nicht als `OnHandshakeFailed`.
 
 [[o8]]
 === O8 – Keine Sperrprüfung (Idee)
