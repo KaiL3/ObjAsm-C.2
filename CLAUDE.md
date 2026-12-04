@@ -60,8 +60,8 @@ Libraries:
 There is no unit-test framework. Verification = clean build of the affected library variants plus
 running the relevant program in `Projects/X` (for NetCom/TLS: Core Test client/server, Stress Test).
 
-Hygiene checks (GitHub Action `.github/workflows/hygiene.yml` on push and pull request; run them
-locally before pushing): `bash .github/scripts/hygiene.sh <base> <head>`, e.g. `origin/TLS HEAD`.
+Hygiene checks (GitHub Action `.github/workflows/hygiene.yml` on push and pull request, only on
+branches that contain it - not on `netcom-tls`; run them locally before pushing): `bash .github/scripts/hygiene.sh <base> <head>`, e.g. `origin/TLS HEAD`.
 They check the encoding of single-byte sources (no UTF-8, no BOM), key material, built artefacts,
 the object lists and IDs, version lines of changed `Code/Objects/*.inc`, the NetCom/TLS changelog
 and the DE/EN documents. Escape markers in a commit message: `[no-version]`, `[no-changelog]`,
@@ -85,3 +85,9 @@ and the DE/EN documents. Escape markers in a commit message: `[no-version]`, `[n
   of an affected proposal in `Help/NetCom/{DE,EN}/Proposals/`. DE and EN always change together.
 - Port NetCom/TLS commits between `TLS` and `netcom-tls` with `git cherry-pick`: the NetCom and TLS
   library sources are identical in both branches. Docs on `netcom-tls` do not reference `.claude`.
+  Port only the fix/docs commits, never the "(fork only)" ones. `netcom-tls` (PR #14) has no
+  `.github`, so no hygiene check runs on the PR: run the script of this checkout in the port
+  worktree before pushing, e.g. in `D:\_Develop\ASM\ObjAsm\KaiL3-C.2-netcom-tls`:
+  `bash D:/_Develop/ASM/ObjAsm/KaiL3-C.2/.github/scripts/hygiene.sh origin/netcom-tls HEAD`.
+  Syntax check there without building libs (the port tracks `Code/Objects/Lib`):
+  `bash .claude/skills/objasm-tls/scripts/assemble_tls.sh <scratch dir> <port root>` from here.
