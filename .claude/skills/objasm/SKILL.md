@@ -59,7 +59,7 @@ than guessing - the behaviour differs from plain MASM in many small ways.
 - **Add/modify a library object in `Code/Objects` or a procedure in `Code/ObjMem`**: read
   `references/library-development.md`.
 - **Naming, headers, macro cheat-sheet**: `references/conventions.md`.
-- **TLS / SChannel / NetCom encryption** (`TLS_*` objects, `OnReceivedTLS` ...): use the separate
+- **TLS / SChannel / NetCom encryption** (`TLS_*` objects, `TLS_Context.ProcessReceived` / `SendData` ...): use the separate
   `objasm-tls` skill (`.claude/skills/objasm-tls`), which has the architecture and the review log.
 
 ## Minimal application skeleton (64-bit console, OOP)

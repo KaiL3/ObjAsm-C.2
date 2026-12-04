@@ -1,6 +1,6 @@
 ---
 name: objasm-tls
-description: Knowledge base for the ObjAsm TLS/SChannel layer of the NetCom framework (TLS_Context, TLS_SChannelContext, TLS_Connection_Config, TLS_CertValidator / TLS_DefaultCertValidator, TLS_CertProvider and the client/server cert providers, plus the TLS paths in NetComConnection such as OnReceivedTLS, QueueSendTLS, FlushPendingTLS, DeliverPlaintext, plus TLS_Context.ApplyConfig). Use this skill whenever you review, debug, extend or use TLS in ObjAsm - handshake, SNI, renegotiation / TLS 1.3 post-handshake messages, close_notify shutdown, certificate validation, mutual auth, SSPI calls (AcquireCredentialsHandle, InitializeSecurityContext, AcceptSecurityContext, EncryptMessage, DecryptMessage), SECBUFFER_EXTRA handling, SEC_E_/SEC_I_ status codes, or building an HTTPS/TLS client or server on NetCom. Also use it when the user mentions schannel.inc, sspi.inc or wincrypt.inc changes for TLS. Load the general `objasm` skill too for language/build conventions.
+description: Knowledge base for the ObjAsm TLS/SChannel layer of the NetCom framework (TLS_Context, TLS_SChannelContext, TLS_Connection_Config, TLS_CertValidator / TLS_DefaultCertValidator, TLS_CertProvider and the client/server cert providers, plus the TLS record handling TLS_Context.SendData / ProcessReceived and the NetComConnection TLS helpers ReadReceived, ShutdownSend, QueueSendRaw, FlushPendingTLS, DeliverPlaintext, plus TLS_Context.ApplyConfig). Use this skill whenever you review, debug, extend or use TLS in ObjAsm - handshake, SNI, renegotiation / TLS 1.3 post-handshake messages, close_notify shutdown, certificate validation, mutual auth, SSPI calls (AcquireCredentialsHandle, InitializeSecurityContext, AcceptSecurityContext, EncryptMessage, DecryptMessage), SECBUFFER_EXTRA handling, SEC_E_/SEC_I_ status codes, or building an HTTPS/TLS client or server on NetCom. Also use it when the user mentions schannel.inc, sspi.inc or wincrypt.inc changes for TLS. Load the general `objasm` skill too for language/build conventions.
 ---
 
 # ObjAsm TLS (SChannel) layer
@@ -15,15 +15,15 @@ receive/send code - most past bugs were ordering, buffer-ownership or state-tran
 
 | File | Role |
 |---|---|
-| `TLS_Context.inc` | Abstract base (Primer): state constants `TLS_STATE_*`, search constants, TLS error codes (`AddErrMsg`, base 111111130), `SP_PROT_*` fallbacks, config setters, abstract `ApplyConfig(pConfig)`, shared reassembly-buffer fields |
-| `TLS_SChannelContext.inc/.asm` | SChannel implementation: credentials, ISC/ASC handshake, Encrypt/Decrypt, shutdown, peer validation, buffers, `ApplyConfig` (reads the `TLS_Connection_Config`) |
+| `TLS_Context.inc` | Abstract base (Primer): state constants `TLS_STATE_*`, search constants, TLS error codes (`AddErrMsg`, base 111111130), `SP_PROT_*` fallbacks, config setters, abstract `ApplyConfig(pConfig)`, abstract `SendData(pConn, pData, dSize)` / `ProcessReceived(pConn)` (the data path NetCom calls). Loaded before NetCom, must not know `NetComConnection` |
+| `TLS_SChannelContext.inc/.asm` | SChannel implementation: credentials, ISC/ASC handshake, Encrypt/Decrypt, shutdown, peer validation, buffers (reassembly buffer is internal here since C.2.13), `ApplyConfig` (reads the `TLS_Connection_Config`), `SendData` (fragment + Encrypt + `QueueSendRaw` per record), `ProcessReceived` (receive record state machine), `AbortConnection` |
 | `TLS_Connection_Config.inc` | Shareable, thread-safe config container (target name, protocols, cipher ALG_IDs, validator, providers, verify-name, mutual auth). SRWLOCK: setters exclusive, `LockRead`/`UnlockRead` shared (not recursive); no getters for the owned target name / cipher array (O18). Own library; NetCom does not use it (it passes the `OnConfigureTLS` pointer to `TLS_Context.ApplyConfig`) |
 | `TLS_CertValidator.inc` | Abstract validator (extension point for own policies): `Validate(pCert, pszServerNameA)`, `ValidateClient(pCert)`; `ValidateEx(pCert, pszServerNameA, pTLSContext, pConnection)` / `ValidateClientEx(pCert, pTLSContext, pConnection)` are what `ValidatePeer` calls, their base implementations forward to the short ones. Rules for own validators in the object header |
 | `TLS_DefaultCertValidator.inc` | CertGetCertificateChain + CERT_CHAIN_POLICY_SSL, EKU check, hostname check, fail closed, **no revocation check** |
 | `TLS_CertProvider.inc` | Shared store lookup `FindCert` (subject = substring / thumbprint / serial): of all matches that pass `IsCertUsable` (virtual: valid now, EKU `pRequiredUsage`) and `HasPrivateKey`, the latest NotAfter wins |
 | `TLS_ClientCertProvider.inc`, `TLS_ServerCertProvider.inc` | Abstract `GetClientCert` / `GetServerCert(pSNIA, dLen)`; SNI contract: checked lowercase zero-terminated stack copy (`CopySNIHostname`, max `TLS_MAX_SNI_LENGTH`) or NULL |
 | `TLS_DefaultClientCertProvider.inc`, `TLS_DefaultServerCertProvider.inc` | CurrentUser\MY resp. LocalMachine\MY lookup |
-| `NetComConnection.inc` | TLS hooks: `Admit` (server start), `OnConnected` (client start), `OnReceived` -> `OnReceivedTLS`, `QueueSend` (state switch), `QueueSendTLS`, `QueueSendRaw`, `FlushPendingTLS`, `DeliverPlaintext`, `Disconnect` (close_notify); `Admit`/`OnConnected` pass the config to `TLS_Context.ApplyConfig` |
+| `NetComConnection.inc` | TLS hooks: `Admit` (server start), `OnConnected` (client start), `OnReceived` -> `TLS_Context.ProcessReceived` (CritSect held), `QueueSend` (state switch -> `TLS_Context.SendData`), `Disconnect` (close_notify); `Admit`/`OnConnected` pass the config to `TLS_Context.ApplyConfig`. Helpers the context calls back ("TLS internal helpers" in `NetCom.inc`): `ReadReceived` (drain of the RcvIOJobChain), `DeliverPlaintext`, `QueueSendRaw`, `FlushPendingTLS`, `ShutdownSend` (FIN + DISCONNECTED once). NetCom knows no record format and no context buffer (O40/O41, NetComConnection C.1.9) |
 | `NetComProtocol.inc` | Callbacks `OnConfigureTLS`, `OnHandshakeComplete`, `OnHandshakeFailed` |
 | `NetComSupervisor.inc` | TLS shutdown timeout (`dTLSShutdownTimeout`, 5 s) |
 | `Code/Inc/Windows/sspi.inc`, `schannel.inc`, `wincrypt.inc` | API declarations (A and W variants!) |
@@ -49,18 +49,27 @@ TLS_DefaultCertValidator`. Library order is in `Code/Objects/Build/ObjectsX.lst`
    `dConnectionId`) - `ConnectTo` returns the ID in edx - and work between
    `NetComEngine.AcquireConnection` (TRUE = still alive, lock held) and `ReleaseConnection`, or
    iterate `ConnectionChain` under the pool lock with TryEnter on each connection.
-2. **Receive order comes from `RcvIOJobChain`**, not from completion order. `OnReceivedTLS` drains
-   only consecutive IOJobs flagged `IOF_JOB_COMPLETED` into the reassembly buffer.
-3. **Reassembly buffer ownership.** `pReassemblyBuffer/dReassemblyUsed` belong to the context but are
-   filled by `NetComConnection`. `Decrypt` returns plaintext *inside* this buffer and records any
-   SECBUFFER_EXTRA in `pDeferredExtra`; the caller must consume the plaintext and **then** MemShift
-   the extra data. Handshake EXTRA is computed from the end of the input (`KeepExtra`, ISC/ASC do
-   not set pvBuffer) and must be kept **before** `AllocateBuffers` may reallocate.
-4. **Encrypt buffer is reused** - send/copy the output before the next `Encrypt`. Plaintext per
-   record must be `<= dMaxMessageSize` (`QueueSendTLS` fragments).
-5. **Application data is never sent in clear.** `QueueSend`: DATA -> encrypt; NONE/HANDSHAKE ->
+2. **Receive order comes from `RcvIOJobChain`**, not from completion order.
+   `NetComConnection.ReadReceived` (called by `ProcessReceived`) reads only consecutive IOJobs
+   flagged `IOF_JOB_COMPLETED` from the front of the chain into the reassembly buffer; an IOJob
+   that does not fit is consumed partially (buf advanced, rest stays first in the chain).
+3. **Reassembly buffer ownership.** `pReassemblyBuffer/dReassemblyUsed/pDeferredExtra` are internal
+   to `TLS_SChannelContext` (since C.2.13; NetCom never touches them). `Decrypt` returns plaintext
+   *inside* this buffer and records any SECBUFFER_EXTRA in `pDeferredExtra`; `ProcessReceived` must
+   let `DeliverPlaintext` consume the plaintext and **then** MemShift the extra data. Handshake
+   EXTRA is computed from the end of the input (`KeepExtra`, ISC/ASC do not set pvBuffer) and must
+   be kept **before** `AllocateBuffers` may reallocate.
+4. **Encrypt buffer is reused** - `SendData` queues each record with `QueueSendRaw` (copies into
+   IOJobs) before the next `Encrypt`. Plaintext per record `<= StreamSizes.cbMaximumMessage`. A
+   record that cannot be encrypted or queued completely breaks the record sequence: state ERROR +
+   `AbortConnection` (Encrypt failure: OnError `TLS_ENCRYPT_ERROR`; short `QueueSendRaw`: NetCom
+   reported the cause, abort only if not `NCC_CLOSED`). Return = plaintext of completely queued
+   records.
+5. **Application data is never sent in clear.** `QueueSend`: DATA -> `SendData`; NONE/HANDSHAKE ->
    `PendingSendChain` (flushed by `FlushPendingTLS` when the state becomes DATA, also after
-   renegotiation); SHUTDOWN/ERROR -> rejected (returns 0). Only SSPI tokens use `QueueSendRaw`.
+   renegotiation; `ProcessReceived` stops if the state is no longer DATA after the flush);
+   SHUTDOWN/ERROR -> rejected (returns 0). `QueueSendRaw` only carries SSPI tokens and records
+   that `SendData` encrypted.
 6. **Target name is always ANSI** (`StrNewA`/`StrW2NewStrA`), therefore the SSPI calls are the
    explicit `...A` variants (`InitializeSecurityContextA`, `AcquireCredentialsHandleA`,
    `QueryContextAttributesA`) in every string build. Keep it that way.
@@ -75,8 +84,14 @@ TLS_DefaultCertValidator`. Library order is in `Code/Objects/Build/ObjectsX.lst`
 8. **Certificate contexts**: providers return a context the caller frees; SChannel keeps its own
    reference after `AcquireCredentialsHandle`, so `CertFreeCertificateContext` right after it.
 9. **Protocol callbacks** (`IsDataComplete?`, `ProcessData`, `OnHandshake*`, `OnError`) run inside
-   TLS code: they must preserve `xbx/xsi/xdi` (use `uses`) and may call `QueueSend`/`Disconnect`
-   (recursive CritSect) but must not touch the reassembly buffer.
+   TLS code (`ProcessReceived`, `SendData`): they must preserve `xbx/xsi/xdi` (use `uses`) and may
+   call `QueueSend`/`Disconnect` (recursive CritSect) but must not touch the reassembly buffer.
+10. **Layer boundary.** `TLS_Context` is loaded before NetCom and must not reference
+   `NetComConnection`; code that calls NetCom methods goes into `TLS_SChannelContext` (loaded
+   after NetCom). NetCom calls only `ApplyConfig`, `Start*Handshake`, `SendData`,
+   `ProcessReceived`, `Shutdown`, `GetState` and reads `bHandshakeDone`; `Encrypt`, `Decrypt`,
+   `ProcessHandshakeData` are engine internals (still abstract in `TLS_Context`). Reference:
+   `Help/NetCom/*/TLS-Architecture.adoc`, section "Layer Boundary NetCom / TLS Context".
 
 ## Using TLS in an application (checklist)
 
@@ -198,7 +213,8 @@ renegotiation tests (known-issues O44).
 - `dLastError` keeps the original SECURITY_STATUS/HRESULT; `TranslateError` maps common codes
   (CHR strings via `CStr`, ANSI or WIDE like the build; O10). `OnHandshakeFailed(pConn, dLastError)`
   receives it too.
-- `OnReceivedTLS` already has `DbgDec eax, "TLS State"` / `"DATA: ResBuf"` probes.
+- `TLS_SChannelContext.ProcessReceived` already has `DbgDec [xsi].dState, "TLS State"` /
+  `"DATA: ResBuf"` probes.
 - Frequent codes: `80090318` SEC_E_INCOMPLETE_MESSAGE (need more data), `80090331`
   SEC_E_ALGORITHM_MISMATCH (protocol/cipher), `80090325` untrusted root, `800B010F` CN mismatch,
   `800B0109` untrusted root (validator), `80090327` cert unknown, `00090320`
