@@ -20,7 +20,7 @@ receive/send code - most past bugs were ordering, buffer-ownership or state-tran
 | `TLS_Connection_Config.inc` | Shareable, thread-safe config container (target name, protocols, cipher ALG_IDs, validator, providers, verify-name, mutual auth). SRWLOCK: setters exclusive, `LockRead`/`UnlockRead` shared (not recursive); no getters for the owned target name / cipher array (O18). Own library; NetCom does not use it (it passes the `OnConfigureTLS` pointer to `TLS_Context.ApplyConfig`) |
 | `TLS_CertValidator.inc` | Abstract validator (extension point for own policies): `Validate(pCert, pszServerNameA)`, `ValidateClient(pCert)`; `ValidateEx(pCert, pszServerNameA, pTLSContext, pConnection)` / `ValidateClientEx(pCert, pTLSContext, pConnection)` are what `ValidatePeer` calls, their base implementations forward to the short ones. Rules for own validators in the object header |
 | `TLS_DefaultCertValidator.inc` | CertGetCertificateChain + CERT_CHAIN_POLICY_SSL, EKU check, hostname check, fail closed, **no revocation check** |
-| `TLS_CertProvider.inc` | Shared store lookup `FindCert` (subject = substring / thumbprint / serial): of all matches that pass `IsCertUsable` (virtual: valid now, EKU `pRequiredUsage`) and `HasPrivateKey`, the latest NotAfter wins |
+| `TLS_CertProvider.inc` | Shared store lookup `SearchStore` (subject = substring / thumbprint / serial): of all matches that pass `IsCertUsable` (virtual: valid now, EKU `pRequiredUsage`) and `HasPrivateKey`, the latest NotAfter wins. `FindCert` caches that selection under an SRWLOCK until `min(now + dCertCacheTime, NotAfter)` (default 600 s, `SetCertCacheTime, 0` = off; NULL is not cached; every setter calls `ClearCertCache`) |
 | `TLS_ClientCertProvider.inc`, `TLS_ServerCertProvider.inc` | Abstract `GetClientCert` / `GetServerCert(pSNIA, dLen)`; SNI contract: checked lowercase zero-terminated stack copy (`CopySNIHostname`, max `TLS_MAX_SNI_LENGTH`) or NULL |
 | `TLS_DefaultClientCertProvider.inc`, `TLS_DefaultServerCertProvider.inc` | CurrentUser\MY resp. LocalMachine\MY lookup |
 | `NetComConnection.inc` | TLS hooks: `Admit` (server start), `OnConnected` (client start), `OnReceived` -> `TLS_Context.ProcessReceived` (CritSect held), `QueueSend` (state switch -> `TLS_Context.SendData`), `Disconnect` (close_notify); `Admit`/`OnConnected` pass the config to `TLS_Context.ApplyConfig`. Helpers the context calls back ("TLS internal helpers" in `NetCom.inc`): `ReadReceived` (drain of the RcvIOJobChain), `DeliverPlaintext`, `QueueSendRaw`, `FlushPendingTLS`, `ShutdownSend` (FIN + DISCONNECTED once). NetCom knows no record format and no context buffer (O40/O41, NetComConnection C.1.9) |
@@ -165,7 +165,7 @@ NetCom does **not** create or free TLS contexts. In the protocol object:
   `OnHandshakeFailed`/`OnError` once, `Disconnect`. No leaked tokens, cert contexts or IOJobs.
 - Check every return code from ISC/ASC/ACH/QueryContextAttributes before using output.
 - In 64-bit `invoke`, do not pass `eax`/`xax` as an argument when a later stack argument is a memory
-  operand - the assembler may load it through `rax` first. Use a local (see `TLS_CertProvider.FindCert`).
+  operand - the assembler may load it through `rax` first. Use a local (see `TLS_CertProvider.SearchStore`).
 - Source files contain CP1252 bytes (`TLS_SChannelContext.inc`, `NetComConnection.inc`): edit
   byte-exactly (Edit tool only for ASCII files; otherwise a Latin-1 round trip script).
 

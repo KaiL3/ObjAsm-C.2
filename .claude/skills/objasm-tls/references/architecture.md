@@ -165,7 +165,8 @@ Tokens (`SendToken`) go through `QueueSendRaw`, which stops only at `NCC_CLOSED`
 - SNI (server): `SslGetServerIdentity(pData, dDataSize, &pName, &dLen, 0)`; `pName` points into the
   buffer (no allocation, not zero-terminated - use `dLen`). Only evaluated once, when credentials
   are created; the code waits until the first TLS record is complete.
-- Providers: `FindCert` opens the system store read-only, finds by subject string (CHR type of the
+- Providers: `FindCert` returns the cached selection (default 600 s, never beyond NotAfter) or calls
+  `SearchStore`, which opens the system store read-only, finds by subject string (CHR type of the
   build), SHA-1 thumbprint (`CRYPT_HASH_BLOB`) or serial (`CRYPT_INTEGER_BLOB`, little endian as in
   CERT_INFO), and requires an accessible private key (`CryptAcquireCertificatePrivateKey`).
 - Validation: `TLS_DefaultCertValidator` is used via its template (`$ObjTmpl`) - stateless, shared
